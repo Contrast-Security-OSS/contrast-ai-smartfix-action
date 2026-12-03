@@ -62,6 +62,13 @@ GATEWAY_AUTH_MESSAGE = (
     "LLM gateway rejected the token twice (HTTP 401). Check CONTRAST_CI_LLM_AUTH and the gateway's JWT settings."
 )
 
+UNPRICED_MODEL_INFO = {
+    "input_cost_per_token": 0.0,
+    "output_cost_per_token": 0.0,
+    "cache_read_input_token_cost": 0.0,
+    "cache_creation_input_token_cost": 0.0,
+}
+
 
 def _scrub_exception(error: Exception, redact) -> None:
     """Redact a bearer from an exception in place, so callers that log str(error) can't leak it."""
@@ -739,7 +746,12 @@ class SmartFixLiteLlm(LiteLlm):
 
         # Calculate and log costs
         try:
-            model_info = litellm.get_model_info(self.model)
+            try:
+                model_info = litellm.get_model_info(self.model)
+            except Exception:
+                # Unpriced model (e.g. a gateway alias): still report tokens, with cost 0, never a guessed price.
+                debug_log(f"No LiteLLM price for {self.model}, reporting tokens with cost 0")
+                model_info = UNPRICED_MODEL_INFO
 
             input_cost_per_token = model_info.get("input_cost_per_token", 3e-06)
             output_cost_per_token = model_info.get("output_cost_per_token", 1.5e-05)
