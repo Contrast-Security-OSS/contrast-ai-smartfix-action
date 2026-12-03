@@ -509,7 +509,6 @@ class SmartFixLiteLlm(LiteLlm):
         provider_name = _derive_system(model)
         config = get_config()
         gateway = config.gateway_token_provider if config.is_gateway_mode else None
-        redact = gateway.redact if gateway else (lambda text: text)
         refreshed = False
 
         attempt = 0
@@ -530,7 +529,11 @@ class SmartFixLiteLlm(LiteLlm):
                     if gateway:
                         token = gateway.get_token()
                         # Per attempt: each agent run has its own event loop, and the CA must not go global.
-                        client = AsyncHTTPHandler(ssl_verify=config.LLM_GATEWAY_CA_BUNDLE or True)
+                        # A passed-in client bypasses litellm's own timeout setup, so carry the call's timeout.
+                        client = AsyncHTTPHandler(
+                            ssl_verify=config.LLM_GATEWAY_CA_BUNDLE or True,
+                            timeout=completion_args.get("timeout") or litellm.request_timeout,
+                        )
                         call_args = {
                             **completion_args,
                             "api_key": token,
@@ -595,7 +598,7 @@ class SmartFixLiteLlm(LiteLlm):
                     llm_span.set_status(StatusCode.ERROR)
                     llm_span.set_attribute("error.type", type(e).__name__)
                     if gateway:
-                        _scrub_exception(e, redact)
+                        _scrub_exception(e, gateway.redact)
                     llm_span.record_exception(e)
                     try:
                         _get_operation_duration_histogram().record(elapsed, {

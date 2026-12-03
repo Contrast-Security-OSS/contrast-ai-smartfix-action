@@ -56,8 +56,11 @@ def make_provider(endpoints, clock=None, **kwargs):
         oidc_request_token=OIDC_REQUEST_TOKEN,
         clock=clock or FakeClock(),
         http=httpx.Client(transport=httpx.MockTransport(endpoints)),
+        oidc_http=httpx.Client(transport=httpx.MockTransport(endpoints)),
     )
     defaults.update(kwargs)
+    if "http" in kwargs and "oidc_http" not in kwargs:
+        defaults["oidc_http"] = kwargs["http"]  # one transport serves both endpoints
     return GatewayTokenProvider(**defaults)
 
 
@@ -114,14 +117,18 @@ class TestGatewayTokenProvider(unittest.TestCase):
         provider.get_token()
         self.assertEqual(len(ep.exchange_requests), 2)
 
-    def test_expires_in_shorter_than_skew_refetches_each_call(self):
+    def test_short_lived_token_reused_for_half_its_life(self):
         ep = Endpoints(exchange_responses=[
             httpx.Response(200, json={"access_token": "t1", "expires_in": 30}),
             httpx.Response(200, json={"access_token": "t2", "expires_in": 30}),
         ])
-        provider = make_provider(ep)
+        clock = FakeClock()
+        provider = make_provider(ep, clock=clock)
 
         self.assertEqual(provider.get_token(), "t1")
+        clock.now += 14
+        self.assertEqual(provider.get_token(), "t1")
+        clock.now += 1
         self.assertEqual(provider.get_token(), "t2")
 
     def test_invalidate_only_matching_token(self):
@@ -187,6 +194,8 @@ class TestGatewayTokenProvider(unittest.TestCase):
             Endpoints(exchange_responses=[httpx.Response(200, json=["access_token"])]),
             Endpoints(exchange_responses=[httpx.Response(200, json={"access_token": "t", "expires_in": "soon"})]),
             Endpoints(exchange_responses=[httpx.Response(200, json={"access_token": "t", "expires_in": True})]),
+            Endpoints(exchange_responses=[httpx.Response(
+                200, text='{"access_token": "t", "expires_in": Infinity}', headers={"content-type": "application/json"})]),
             Endpoints(oidc_response=httpx.Response(200, json={"other": "x"})),
             Endpoints(oidc_response=httpx.Response(200, text="<html>")),
         ]
@@ -253,16 +262,27 @@ class TestGatewayTokenProvider(unittest.TestCase):
         provider = make_provider(Endpoints())
         self.assertEqual(provider.redact("plain"), "plain")
 
-    def test_ca_bundle_passed_to_http_client(self):
+    def test_ca_bundle_only_on_token_service_client(self):
+        """The OIDC endpoint is GitHub's, publicly signed: a private-CA-only bundle must not apply to it."""
         with patch("src.smartfix.extensions.gateway_token_provider.httpx.Client") as client_cls:
             GatewayTokenProvider(token_url=TOKEN_URL, audience=AUDIENCE, ca_bundle="/tmp/ca.pem")
-        self.assertEqual(client_cls.call_args.kwargs["verify"], "/tmp/ca.pem")
-        self.assertEqual(client_cls.call_args.kwargs["timeout"], 10.0)
+        verifies = sorted(str(c.kwargs.get("verify", True)) for c in client_cls.call_args_list)
+        self.assertEqual(verifies, ["/tmp/ca.pem", "True"])
+        self.assertTrue(all(c.kwargs["timeout"] == 10.0 for c in client_cls.call_args_list))
+
+    def test_oidc_request_uses_oidc_client(self):
+        ep = Endpoints()
+        sts_only = httpx.MockTransport(lambda r: httpx.Response(500) if r.url.host == "oidc.example" else ep(r))
+        provider = make_provider(ep, http=httpx.Client(transport=sts_only),
+                                 oidc_http=httpx.Client(transport=httpx.MockTransport(ep)))
+
+        self.assertEqual(provider.get_token(), "bearer-1")
+        self.assertEqual(len(ep.oidc_requests), 1)
 
     def test_no_ca_bundle_uses_default_verification(self):
         with patch("src.smartfix.extensions.gateway_token_provider.httpx.Client") as client_cls:
             GatewayTokenProvider(token_url=TOKEN_URL, audience=AUDIENCE)
-        self.assertIs(client_cls.call_args.kwargs["verify"], True)
+        self.assertTrue(all(c.kwargs.get("verify", True) is True for c in client_cls.call_args_list))
 
     def test_module_has_no_smartfix_imports(self):
         tree = ast.parse(MODULE_PATH.read_text())
