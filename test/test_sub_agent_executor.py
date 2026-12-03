@@ -806,3 +806,27 @@ class TestSubAgentExecutorCleanup(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestGatewayAuthErrorStopsRun(unittest.TestCase):
+    """A persistent gateway 401 must end the run once, not be swallowed as asyncio noise."""
+
+    def test_gateway_auth_error_exits_with_agent_failure(self):
+        from src.smartfix.extensions.smartfix_litellm import GatewayAuthError, GATEWAY_AUTH_MESSAGE
+        with patch('src.config.get_config') as mock_config, \
+                patch('src.smartfix.domains.agents.sub_agent_executor.error_exit') as mock_error_exit, \
+                patch('src.smartfix.domains.agents.sub_agent_executor.log') as mock_log:
+            mock_config.return_value = Mock(MAX_EVENTS_PER_AGENT=120, USE_CONTRAST_LLM=False)
+            mock_error_exit.side_effect = SystemExit
+            executor = SubAgentExecutor()
+            executor.config = mock_config.return_value
+            executor._cleanup_event_stream = AsyncMock()
+
+            with self.assertRaises(SystemExit):
+                asyncio.run(executor._handle_exception(GatewayAuthError(GATEWAY_AUTH_MESSAGE), Mock(), "rem-1"))
+
+        mock_error_exit.assert_called_once()
+        self.assertEqual(mock_error_exit.call_args[0][0], "rem-1")
+        self.assertIn("AGENT_FAILURE", mock_error_exit.call_args[0][1])
+        logged = " ".join(str(c.args[0]) for c in mock_log.call_args_list)
+        self.assertIn(GATEWAY_AUTH_MESSAGE, logged)
