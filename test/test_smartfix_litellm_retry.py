@@ -535,12 +535,17 @@ class TestGatewayMode(unittest.TestCase):
 
     def test_gateway_client_uses_ca_bundle(self):
         self._run(_gateway_config(), [{"ok": True}])
-        self.handler_cls.assert_called_once_with(ssl_verify=CA_PATH)
+        self.handler_cls.assert_called_once_with(ssl_verify=CA_PATH, timeout=litellm.request_timeout)
         self.handler_cls.return_value.close.assert_awaited_once()
 
     def test_gateway_client_default_verification_without_ca(self):
         self._run(_gateway_config(ca_bundle=None), [{"ok": True}])
-        self.handler_cls.assert_called_once_with(ssl_verify=True)
+        self.handler_cls.assert_called_once_with(ssl_verify=True, timeout=litellm.request_timeout)
+
+    def test_gateway_client_keeps_call_timeout(self):
+        """A passed-in client bypasses litellm's own timeout setup, so the handler must carry it."""
+        self._run(_gateway_config(), [{"ok": True}], args={"model": "bedrock/converse/m", "messages": [], "timeout": 42})
+        self.handler_cls.assert_called_once_with(ssl_verify=CA_PATH, timeout=42)
 
     def test_gateway_client_closed_after_failed_attempt(self):
         with self.assertRaises(litellm.BadRequestError):

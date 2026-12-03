@@ -38,6 +38,7 @@ class GatewayTokenProvider:
         skew_seconds: int = 60,
         clock: Callable[[], float] = time.monotonic,
         http: httpx.Client | None = None,
+        oidc_http: httpx.Client | None = None,
     ):
         self._token_url = token_url
         self._audience = audience
@@ -48,6 +49,8 @@ class GatewayTokenProvider:
         self._skew = skew_seconds
         self._clock = clock
         self._http = http or httpx.Client(verify=ca_bundle or True, timeout=timeout)
+        # GitHub's OIDC endpoint is publicly signed: a private-CA-only bundle must not apply to it.
+        self._oidc_http = oidc_http or httpx.Client(timeout=timeout)
         self._lock = threading.Lock()
         self._token: str | None = None
         self._refresh_at = 0.0
@@ -56,10 +59,10 @@ class GatewayTokenProvider:
     def get_token(self) -> str:
         with self._lock:
             if self._token is None or self._clock() >= self._refresh_at:
-                self._token = None
                 token, expires_in = self._exchange(self._oidc_token())
                 self._token = token
-                self._refresh_at = self._clock() + max(expires_in - self._skew, 0)
+                # Short-lived tokens are still reused for half their life.
+                self._refresh_at = self._clock() + expires_in - min(self._skew, expires_in // 2)
                 self._issued = (self._issued + [token])[-2:]
                 logger.info("gateway token acquired, expires in %d s", expires_in)
             return self._token
@@ -85,7 +88,7 @@ class GatewayTokenProvider:
             )
         # Merge, don't replace: the Actions URL already carries its own query.
         oidc_url = httpx.URL(url).copy_merge_params({"audience": self._audience})
-        body = self._call("GitHub OIDC token request", "GET", oidc_url, headers={"Authorization": f"bearer {bearer}"})
+        body = self._call(self._oidc_http, "GitHub OIDC token request", "GET", oidc_url, headers={"Authorization": f"bearer {bearer}"})
         value = body.get("value")
         if not isinstance(value, str) or not value:
             raise GatewayTokenError("GitHub OIDC token request failed: response has no 'value'")
@@ -99,7 +102,7 @@ class GatewayTokenProvider:
             **self._params,
         }
         auth = (self._params["client_id"], self._client_secret) if self._client_secret else None
-        body = self._call("token exchange", "POST", self._token_url, data=data, auth=auth)
+        body = self._call(self._http, "token exchange", "POST", self._token_url, data=data, auth=auth)
         token = body.get("access_token")
         if not isinstance(token, str) or not token:
             raise GatewayTokenError("token exchange failed: response has no string 'access_token'")
@@ -109,15 +112,15 @@ class GatewayTokenProvider:
             if isinstance(expires_in, bool):
                 raise ValueError
             return token, int(float(expires_in))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise GatewayTokenError("token exchange failed: 'expires_in' is not a number") from None
 
-    def _call(self, step: str, method: str, url: str | httpx.URL, **kwargs) -> dict:
+    def _call(self, http: httpx.Client, step: str, method: str, url: str | httpx.URL, **kwargs) -> dict:
         # One immediate retry on transport errors and 5xx: a refresh happens mid-run, and one STS blip
         # should not fail the remediation. shortcut: no backoff, add one if STS rate limits show up.
         for tries_left in (1, 0):
             try:
-                response = self._http.request(method, url, **kwargs)
+                response = http.request(method, url, **kwargs)
             except httpx.HTTPError as e:
                 # Type name only: httpx messages can include the request URL and query.
                 logger.warning("%s failed: %s", step, type(e).__name__)
