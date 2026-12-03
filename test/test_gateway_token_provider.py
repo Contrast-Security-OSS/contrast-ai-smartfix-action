@@ -186,6 +186,7 @@ class TestGatewayTokenProvider(unittest.TestCase):
             Endpoints(exchange_responses=[httpx.Response(200, json={"access_token": 42})]),
             Endpoints(exchange_responses=[httpx.Response(200, json=["access_token"])]),
             Endpoints(exchange_responses=[httpx.Response(200, json={"access_token": "t", "expires_in": "soon"})]),
+            Endpoints(exchange_responses=[httpx.Response(200, json={"access_token": "t", "expires_in": True})]),
             Endpoints(oidc_response=httpx.Response(200, json={"other": "x"})),
             Endpoints(oidc_response=httpx.Response(200, text="<html>")),
         ]
@@ -193,6 +194,41 @@ class TestGatewayTokenProvider(unittest.TestCase):
             with self.subTest(ep=ep):
                 with self.assertRaises(GatewayTokenError):
                     make_provider(ep).get_token()
+
+    def test_expires_in_numeric_string_accepted(self):
+        ep = Endpoints(exchange_responses=[httpx.Response(200, json={"access_token": "t1", "expires_in": "3599"})])
+        clock = FakeClock()
+        provider = make_provider(ep, clock=clock)
+        provider.get_token()
+        clock.now += 3500
+        provider.get_token()
+        self.assertEqual(len(ep.exchange_requests), 1)
+
+    def test_transient_exchange_error_retried_once(self):
+        for transient in (httpx.Response(503), httpx.Response(500)):
+            with self.subTest(status=transient.status_code):
+                ep = Endpoints(exchange_responses=[transient])
+                self.assertEqual(make_provider(ep).get_token(), "bearer-2")
+                self.assertEqual(len(ep.exchange_requests), 2)
+
+    def test_timeout_retried_once_then_succeeds(self):
+        calls = []
+
+        def flaky(request):
+            calls.append(request)
+            if len(calls) == 1:
+                raise httpx.ConnectTimeout("timed out", request=request)
+            return httpx.Response(200, json={"value": OIDC_JWT}) if request.url.host == "oidc.example" \
+                else httpx.Response(200, json={"access_token": "t1"})
+
+        provider = make_provider(None, http=httpx.Client(transport=httpx.MockTransport(flaky)))
+        self.assertEqual(provider.get_token(), "t1")
+
+    def test_client_error_not_retried(self):
+        ep = Endpoints(exchange_responses=[httpx.Response(400, json={"error": "invalid_grant"})])
+        with self.assertRaises(GatewayTokenError):
+            make_provider(ep).get_token()
+        self.assertEqual(len(ep.exchange_requests), 1)
 
     def test_timeout_raises_gateway_token_error(self):
         def hang(request):

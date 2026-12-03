@@ -70,6 +70,11 @@ def _scrub_exception(error: Exception, redact) -> None:
         if isinstance(value, str):
             setattr(error, attr, redact(value))
     error.args = tuple(redact(a) if isinstance(a, str) else a for a in error.args)
+    # litellm raises mapped errors inside except blocks; the chained raw error can echo the bearer
+    # and would be printed in tracebacks and OTel exception.stacktrace.
+    error.__cause__ = None
+    error.__context__ = None
+    error.__suppress_context__ = True
 
 
 def _get_token_usage_histogram():
@@ -591,12 +596,7 @@ class SmartFixLiteLlm(LiteLlm):
                     llm_span.set_attribute("error.type", type(e).__name__)
                     if gateway:
                         _scrub_exception(e, redact)
-                        llm_span.add_event("exception", {
-                            "exception.type": type(e).__name__,
-                            "exception.message": redact(str(e)),
-                        })
-                    else:
-                        llm_span.record_exception(e)
+                    llm_span.record_exception(e)
                     try:
                         _get_operation_duration_histogram().record(elapsed, {
                             "gen_ai.operation.name": "chat",

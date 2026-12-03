@@ -104,17 +104,30 @@ class GatewayTokenProvider:
         if not isinstance(token, str) or not token:
             raise GatewayTokenError("token exchange failed: response has no string 'access_token'")
         expires_in = body.get("expires_in", DEFAULT_EXPIRES_IN)
-        if isinstance(expires_in, bool) or not isinstance(expires_in, (int, float)):
-            raise GatewayTokenError("token exchange failed: 'expires_in' is not a number")
-        return token, int(expires_in)
+        try:
+            # Some token services send a numeric string; bool is an int subclass, reject it.
+            if isinstance(expires_in, bool):
+                raise ValueError
+            return token, int(float(expires_in))
+        except (TypeError, ValueError):
+            raise GatewayTokenError("token exchange failed: 'expires_in' is not a number") from None
 
     def _call(self, step: str, method: str, url: str | httpx.URL, **kwargs) -> dict:
-        try:
-            response = self._http.request(method, url, **kwargs)
-        except httpx.HTTPError as e:
-            # Type name only: httpx messages can include the request URL and query.
-            logger.warning("%s failed: %s", step, type(e).__name__)
-            raise GatewayTokenError(f"{step} failed: {type(e).__name__}") from None
+        # One immediate retry on transport errors and 5xx: a refresh happens mid-run, and one STS blip
+        # should not fail the remediation. shortcut: no backoff, add one if STS rate limits show up.
+        for tries_left in (1, 0):
+            try:
+                response = self._http.request(method, url, **kwargs)
+            except httpx.HTTPError as e:
+                # Type name only: httpx messages can include the request URL and query.
+                logger.warning("%s failed: %s", step, type(e).__name__)
+                if tries_left:
+                    continue
+                raise GatewayTokenError(f"{step} failed: {type(e).__name__}") from None
+            if response.status_code >= 500 and tries_left:
+                logger.warning("%s failed: HTTP %d, retrying once", step, response.status_code)
+                continue
+            break
         if response.status_code != 200:
             logger.warning("%s failed: HTTP %d", step, response.status_code)
             raise GatewayTokenError(f"{step} failed: HTTP {response.status_code}")

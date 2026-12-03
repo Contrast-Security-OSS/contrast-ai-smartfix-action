@@ -407,8 +407,15 @@ class TestLlmCallSpan(unittest.TestCase):
         mock_instance._is_retryable_exception = lambda e: False
         mock_instance._otel_context = None
         mock_instance.llm_client = Mock()
-        mock_instance.llm_client.acompletion = AsyncMock(
-            side_effect=litellm.BadRequestError(message=f"echo {token}", llm_provider="bedrock", model="m"))
+        # litellm raises its mapped error inside an except block, so __context__ holds the raw provider error.
+        try:
+            try:
+                raise RuntimeError(f"raw gateway body echoes {token}")
+            except RuntimeError:
+                raise litellm.BadRequestError(message=f"echo {token}", llm_provider="bedrock", model="m")
+        except litellm.BadRequestError as chained:
+            error = chained
+        mock_instance.llm_client.acompletion = AsyncMock(side_effect=error)
 
         loop = asyncio.new_event_loop()
         try:
