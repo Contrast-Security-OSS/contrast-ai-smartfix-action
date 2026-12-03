@@ -388,6 +388,44 @@ class TestLlmCallSpan(unittest.TestCase):
             "chat span must be a child of fix-vulnerability span",
         )
 
+    def test_gateway_mode_span_has_no_token(self):
+        """In gateway mode the chat span's attributes and exception event never carry the bearer."""
+        import litellm
+        from src.smartfix.extensions.smartfix_litellm import SmartFixLiteLlm
+
+        token = "gw-span-token"
+        provider = Mock()
+        provider.get_token.return_value = token
+        provider.redact.side_effect = lambda text: text.replace(token, "[REDACTED]")
+        config = Mock(is_gateway_mode=True, gateway_token_provider=provider, LLM_GATEWAY_URL="https://gateway.example",
+                      LLM_GATEWAY_REGION="us-east-1", LLM_GATEWAY_CA_BUNDLE=None)
+
+        mock_instance = Mock(spec=SmartFixLiteLlm)
+        mock_instance._max_retries = 1
+        mock_instance._initial_retry_delay = 0
+        mock_instance._retry_multiplier = 2
+        mock_instance._is_retryable_exception = lambda e: False
+        mock_instance._otel_context = None
+        mock_instance.llm_client = Mock()
+        mock_instance.llm_client.acompletion = AsyncMock(
+            side_effect=litellm.BadRequestError(message=f"echo {token}", llm_provider="bedrock", model="m"))
+
+        loop = asyncio.new_event_loop()
+        try:
+            with patch("src.smartfix.extensions.smartfix_litellm.get_config", return_value=config), \
+                    patch("src.smartfix.extensions.smartfix_litellm.AsyncHTTPHandler") as handler, \
+                    patch("src.smartfix.extensions.smartfix_litellm.log"):
+                handler.return_value.close = AsyncMock()
+                with self.assertRaises(litellm.BadRequestError):
+                    loop.run_until_complete(SmartFixLiteLlm._call_llm_with_retry(mock_instance, {"model": "bedrock/m"}))
+        finally:
+            loop.close()
+
+        span = _spans_named(self.exporter, "chat bedrock/m")[0]
+        dumped = repr(dict(span.attributes)) + repr([(e.name, dict(e.attributes)) for e in span.events])
+        self.assertNotIn(token, dumped)
+        self.assertIn("[REDACTED]", dumped)
+
     def test_call_llm_with_retry_sets_usage_attributes_from_log_cost_analysis(self):
         """Token counts from _log_cost_analysis() are set on the LLM span."""
         from src.smartfix.extensions.smartfix_litellm import SmartFixLiteLlm
