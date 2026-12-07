@@ -537,17 +537,18 @@ class Config:
         for key in ("token_url", "audience"):
             if not isinstance(auth.get(key), str) or not auth[key].strip():
                 raise ConfigurationError(auth_error + f"is missing '{key}'.")
+            auth[key] = auth[key].strip()  # pasted values often carry stray whitespace
         if not auth["token_url"].startswith("https://"):
             raise ConfigurationError(auth_error + "'token_url' must be an https:// URL.")
         params = auth.get("params") or {}
         if not isinstance(params, dict) or not all(isinstance(v, str) for v in params.values()):
             raise ConfigurationError(auth_error + "'params' must be an object of string values.")
 
-        client_secret = self._get_env_var("CONTRAST_CI_LLM_CLIENT_SECRET", required=False)
+        client_secret = (self._get_env_var("CONTRAST_CI_LLM_CLIENT_SECRET", required=False) or "").strip() or None
         if client_secret and not params.get("client_id"):
             raise ConfigurationError("Error: CONTRAST_CI_LLM_CLIENT_SECRET requires 'params.client_id' in CONTRAST_CI_LLM_AUTH.")
 
-        ca_bundle = self._get_env_var("CONTRAST_CI_LLM_CA_BUNDLE", required=False)
+        ca_bundle = (self._get_env_var("CONTRAST_CI_LLM_CA_BUNDLE", required=False) or "").strip() or None
         if ca_bundle and not os.path.isfile(ca_bundle):
             raise ConfigurationError(f"Error: CONTRAST_CI_LLM_CA_BUNDLE file not found: {ca_bundle}")
 

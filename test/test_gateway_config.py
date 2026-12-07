@@ -66,6 +66,24 @@ class TestGatewayConfig(unittest.TestCase):
                 client_secret='s3cret', ca_bundle=ca.name,
             )
 
+    @patch('src.config.GatewayTokenProvider')
+    def test_gateway_values_trimmed(self, provider_cls):
+        padded = {"token_url": " https://sts.example/token\n", "audience": " api://acme ", "params": {"client_id": "smartfix"}}
+        with tempfile.NamedTemporaryFile(suffix='.pem') as ca:
+            config = self._config(
+                CONTRAST_CI_LLM_GATEWAY_URL=' https://gateway.example\n',
+                CONTRAST_CI_LLM_AUTH=json.dumps(padded),
+                CONTRAST_CI_LLM_CLIENT_SECRET='s3cret\n',
+                CONTRAST_CI_LLM_CA_BUNDLE=f' {ca.name} ',
+            )
+
+            self.assertEqual(config.LLM_GATEWAY_URL, 'https://gateway.example')
+            self.assertEqual(config.LLM_GATEWAY_CA_BUNDLE, ca.name)
+            provider_cls.assert_called_once_with(
+                token_url='https://sts.example/token', audience='api://acme', params={'client_id': 'smartfix'},
+                client_secret='s3cret', ca_bundle=ca.name,
+            )
+
     def test_gateway_region_from_aws_region_name(self):
         self.assertEqual(self._config(AWS_REGION_NAME='eu-west-1').LLM_GATEWAY_REGION, 'eu-west-1')
 
