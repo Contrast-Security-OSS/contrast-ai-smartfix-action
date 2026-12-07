@@ -403,7 +403,18 @@ class TestSmartFixLiteLlmRetryAsync(unittest.TestCase):
         self.mock_instance.llm_client.acompletion.assert_called_once()
         self.assertEqual(self.mock_instance._additional_args, {"temperature": 0.2})
 
-    def test_temperature_rejected_again_without_it_raises(self):
+    def test_temperature_retry_does_not_spend_an_attempt(self):
+        """With a single allowed attempt, the temperature-free retry still runs."""
+        self.mock_instance._max_retries = 1
+        expected_response = {"choices": [{"message": {"content": "ok"}}]}
+        rejected = self._bad_request("`temperature` is deprecated for this model.")
+
+        result = self._run_with_temperature([rejected, expected_response])
+
+        self.assertEqual(result, expected_response)
+        self.assertEqual(self.mock_instance.llm_client.acompletion.call_count, 2)
+
+    def test_error_after_temperature_drop_raises(self):
         """If the call still fails after dropping temperature, the error surfaces instead of looping."""
         rejected = self._bad_request("`temperature` is deprecated for this model.")
         other = self._bad_request("prompt is too long")

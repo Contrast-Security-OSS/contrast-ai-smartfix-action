@@ -498,7 +498,8 @@ class SmartFixLiteLlm(LiteLlm):
         model = completion_args["model"] if "model" in completion_args else self.model
         provider_name = _derive_system(model)
 
-        for attempt in range(self._max_retries):
+        attempt = 0
+        while attempt < self._max_retries:
             with otel_provider.start_span(f"chat {model}", context=self._otel_context) as llm_span:
                 llm_span.set_attribute("gen_ai.system", provider_name)
                 llm_span.set_attribute("gen_ai.request.model", model)
@@ -583,7 +584,7 @@ class SmartFixLiteLlm(LiteLlm):
 
                     if _drop_rejected_temperature(e, completion_args, self._additional_args):
                         log(f"Model {model} rejects temperature, retrying without it")
-                        continue
+                        continue  # a parameter fix, not a failed attempt: attempt is not advanced
 
                     if not self._is_retryable_exception(e):
                         log(f"LLM call failed with non-retryable error: {type(e).__name__}: {e}", is_error=True)
@@ -609,6 +610,7 @@ class SmartFixLiteLlm(LiteLlm):
                             f"{type(e).__name__}: {e}",
                             is_error=True
                         )
+            attempt += 1
 
         raise last_error
 
