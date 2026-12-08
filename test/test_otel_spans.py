@@ -353,6 +353,8 @@ class TestLlmCallSpan(unittest.TestCase):
         from src.smartfix.extensions.smartfix_litellm import SmartFixLiteLlm
 
         mock_instance = Mock(spec=SmartFixLiteLlm)
+
+        mock_instance._additional_args = {}
         mock_instance._max_retries = 1
         mock_instance._initial_retry_delay = 0
         mock_instance._retry_multiplier = 2
@@ -401,6 +403,8 @@ class TestLlmCallSpan(unittest.TestCase):
                       LLM_GATEWAY_REGION="us-east-1", LLM_GATEWAY_CA_BUNDLE=None)
 
         mock_instance = Mock(spec=SmartFixLiteLlm)
+
+        mock_instance._additional_args = {}
         mock_instance._max_retries = 1
         mock_instance._initial_retry_delay = 0
         mock_instance._retry_multiplier = 2
@@ -438,6 +442,8 @@ class TestLlmCallSpan(unittest.TestCase):
         from src.smartfix.extensions.smartfix_litellm import SmartFixLiteLlm
 
         mock_instance = Mock(spec=SmartFixLiteLlm)
+
+        mock_instance._additional_args = {}
         mock_instance._max_retries = 1
         mock_instance._initial_retry_delay = 0
         mock_instance._retry_multiplier = 2

@@ -173,6 +173,8 @@ class TestSmartFixLiteLlmRetryAsync(unittest.TestCase):
         self.mock_instance._log_cost_analysis.return_value = (0, 0, 0, 0)
         # _otel_context is set in __init__; provide None so start_span uses ambient context
         self.mock_instance._otel_context = None
+        # _additional_args is set by LiteLlm.__init__ (holds temperature etc.)
+        self.mock_instance._additional_args = {}
 
     def _run_async(self, coro):
         """Helper to run async code in tests."""
@@ -364,6 +366,66 @@ class TestSmartFixLiteLlmRetryAsync(unittest.TestCase):
         self.assertEqual(result, expected_response)
         self.assertEqual(self.mock_instance.llm_client.acompletion.call_count, 2)
 
+    def _bad_request(self, message):
+        return litellm.BadRequestError(message=message, model="test", llm_provider="bedrock")
+
+    def _run_with_temperature(self, side_effect):
+        self.mock_instance._additional_args = {"temperature": 0.2}
+        self.mock_instance.llm_client.acompletion = AsyncMock(side_effect=side_effect)
+        args = {"model": "test", "temperature": 0.2}
+        with patch('src.smartfix.extensions.smartfix_litellm.debug_log'), \
+                patch('src.smartfix.extensions.smartfix_litellm.log'), \
+                patch('asyncio.sleep', new_callable=AsyncMock):
+            return self._run_async(SmartFixLiteLlm._call_llm_with_retry(self.mock_instance, args))
+
+    def test_rejected_temperature_retried_without_it(self):
+        """A model that rejects temperature gets one retry without it, and later calls omit it too."""
+        expected_response = {"choices": [{"message": {"content": "ok"}}]}
+        rejected = self._bad_request(
+            'BedrockException - {"message":"The model returned the following errors: '
+            '`temperature` is deprecated for this model."}'
+        )
+
+        result = self._run_with_temperature([rejected, expected_response])
+
+        self.assertEqual(result, expected_response)
+        calls = self.mock_instance.llm_client.acompletion.call_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0].kwargs["temperature"], 0.2)
+        self.assertNotIn("temperature", calls[1].kwargs)
+        self.assertNotIn("temperature", self.mock_instance._additional_args)
+
+    def test_other_bad_request_not_retried(self):
+        """A 400 that is not about temperature still fails at once, with temperature kept."""
+        other = self._bad_request("prompt is too long")
+
+        with self.assertRaises(litellm.BadRequestError):
+            self._run_with_temperature([other])
+
+        self.mock_instance.llm_client.acompletion.assert_called_once()
+        self.assertEqual(self.mock_instance._additional_args, {"temperature": 0.2})
+
+    def test_temperature_retry_does_not_spend_an_attempt(self):
+        """With a single allowed attempt, the temperature-free retry still runs."""
+        self.mock_instance._max_retries = 1
+        expected_response = {"choices": [{"message": {"content": "ok"}}]}
+        rejected = self._bad_request("`temperature` is deprecated for this model.")
+
+        result = self._run_with_temperature([rejected, expected_response])
+
+        self.assertEqual(result, expected_response)
+        self.assertEqual(self.mock_instance.llm_client.acompletion.call_count, 2)
+
+    def test_error_after_temperature_drop_raises(self):
+        """If the call still fails after dropping temperature, the error surfaces instead of looping."""
+        rejected = self._bad_request("`temperature` is deprecated for this model.")
+        other = self._bad_request("prompt is too long")
+
+        with self.assertRaises(litellm.BadRequestError):
+            self._run_with_temperature([rejected, other])
+
+        self.assertEqual(self.mock_instance.llm_client.acompletion.call_count, 2)
+
 
 class TestLitellm402ExceptionShape(unittest.TestCase):
     """Contract tests locking in the shape of litellm's 402 exception.
@@ -501,6 +563,7 @@ class TestGatewayMode(unittest.TestCase):
 
     def setUp(self):
         self.instance = Mock(spec=SmartFixLiteLlm)
+        self.instance._additional_args = {}
         self.instance._max_retries = 3
         self.instance._initial_retry_delay = 0
         self.instance._retry_multiplier = 2
@@ -543,6 +606,20 @@ class TestGatewayMode(unittest.TestCase):
         self._run(_gateway_config(ca_bundle=None), [{"ok": True}])
         # None, not True: litellm then still honors SSL_VERIFY and litellm.ssl_verify.
         self.handler_cls.assert_called_once_with(ssl_verify=None, timeout=litellm.request_timeout)
+
+    def test_gateway_retries_without_rejected_temperature(self):
+        self.instance._additional_args = {"temperature": 0.2}
+        rejected = litellm.BadRequestError(
+            message="`temperature` is deprecated for this model.", llm_provider="bedrock", model="m")
+        args = {"model": "bedrock/converse/m", "messages": [], "temperature": 0.2}
+
+        self._run(_gateway_config(), [rejected, {"ok": True}], args=args)
+
+        first, second = self.instance.llm_client.acompletion.call_args_list
+        self.assertEqual(first.kwargs["temperature"], 0.2)
+        self.assertNotIn("temperature", second.kwargs)
+        self.assertEqual(second.kwargs["api_key"], TOKEN_2)
+        self.assertEqual(second.kwargs["aws_bedrock_runtime_endpoint"], GATEWAY_URL)
 
     def test_gateway_token_fetched_off_event_loop(self):
         config = _gateway_config()

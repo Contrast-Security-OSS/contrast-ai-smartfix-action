@@ -110,6 +110,20 @@ def _get_operation_duration_histogram():
 litellm.suppress_debug_info = os.environ.get("DEBUG_MODE", "").lower() != "true"
 
 
+def _drop_rejected_temperature(error: Exception, completion_args: dict, additional_args: dict) -> bool:
+    """Drop temperature from this call and later ones when the model rejected it.
+
+    Newer Claude models reject temperature. Matching the error instead of the model name
+    also covers gateway aliases and future models. Returns True when the call should be retried.
+    """
+    if (isinstance(error, litellm.BadRequestError) and "temperature" in completion_args
+            and "temperature" in str(error).lower()):
+        completion_args.pop("temperature")
+        additional_args.pop("temperature", None)
+        return True
+    return False
+
+
 def _derive_system(model: str) -> str:
     """Map a LiteLLM model string to the OTel gen_ai.system attribute value."""
     if model == CONTRAST_CLAUDE_SONNET_4_5:
@@ -630,6 +644,10 @@ class SmartFixLiteLlm(LiteLlm):
                     if isinstance(e, litellm.APIError) and getattr(e, 'status_code', None) == 402:
                         llm_span.set_attribute("contrast.smartfix.token_balance_exhausted", True)
                         raise TokenBalanceExhaustedError("Token balance exhausted (HTTP 402)") from e
+
+                    if _drop_rejected_temperature(e, completion_args, self._additional_args):
+                        log(f"Model {model} rejects temperature, retrying without it")
+                        continue  # a parameter fix, not a failed attempt: attempt is not advanced
 
                     if not self._is_retryable_exception(e):
                         log(f"LLM call failed with non-retryable error: {type(e).__name__}: {e}", is_error=True)
