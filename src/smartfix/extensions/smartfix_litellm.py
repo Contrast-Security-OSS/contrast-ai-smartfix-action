@@ -79,6 +79,20 @@ def _get_operation_duration_histogram():
 litellm.suppress_debug_info = os.environ.get("DEBUG_MODE", "").lower() != "true"
 
 
+def _drop_rejected_temperature(error: Exception, completion_args: dict, additional_args: dict) -> bool:
+    """Drop temperature from this call and later ones when the model rejected it.
+
+    Newer Claude models reject temperature. Matching the error instead of the model name
+    also covers gateway aliases and future models. Returns True when the call should be retried.
+    """
+    if (isinstance(error, litellm.BadRequestError) and "temperature" in completion_args
+            and "temperature" in str(error).lower()):
+        completion_args.pop("temperature")
+        additional_args.pop("temperature", None)
+        return True
+    return False
+
+
 def _derive_system(model: str) -> str:
     """Map a LiteLLM model string to the OTel gen_ai.system attribute value."""
     if model == CONTRAST_CLAUDE_SONNET_4_5:
@@ -462,7 +476,7 @@ class SmartFixLiteLlm(LiteLlm):
 
         return False
 
-    async def _call_llm_with_retry(self, completion_args: dict) -> dict:
+    async def _call_llm_with_retry(self, completion_args: dict) -> dict:  # noqa: C901
         """Execute acompletion with exponential backoff retry.
 
         Each attempt is wrapped in an OTel 'chat <model>' span (GenAI conventions).
@@ -484,7 +498,8 @@ class SmartFixLiteLlm(LiteLlm):
         model = completion_args["model"] if "model" in completion_args else self.model
         provider_name = _derive_system(model)
 
-        for attempt in range(self._max_retries):
+        attempt = 0
+        while attempt < self._max_retries:
             with otel_provider.start_span(f"chat {model}", context=self._otel_context) as llm_span:
                 llm_span.set_attribute("gen_ai.system", provider_name)
                 llm_span.set_attribute("gen_ai.request.model", model)
@@ -567,6 +582,10 @@ class SmartFixLiteLlm(LiteLlm):
                         llm_span.set_attribute("contrast.smartfix.token_balance_exhausted", True)
                         raise TokenBalanceExhaustedError("Token balance exhausted (HTTP 402)") from e
 
+                    if _drop_rejected_temperature(e, completion_args, self._additional_args):
+                        log(f"Model {model} rejects temperature, retrying without it")
+                        continue  # a parameter fix, not a failed attempt: attempt is not advanced
+
                     if not self._is_retryable_exception(e):
                         log(f"LLM call failed with non-retryable error: {type(e).__name__}: {e}", is_error=True)
                         raise
@@ -591,6 +610,7 @@ class SmartFixLiteLlm(LiteLlm):
                             f"{type(e).__name__}: {e}",
                             is_error=True
                         )
+            attempt += 1
 
         raise last_error
 
