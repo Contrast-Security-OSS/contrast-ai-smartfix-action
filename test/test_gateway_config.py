@@ -124,6 +124,13 @@ class TestGatewayConfig(unittest.TestCase):
         auth = dict(AUTH, params={"client_id": 7})
         self.assertIn('params', self._error(CONTRAST_CI_LLM_AUTH=json.dumps(auth)))
 
+    def test_auth_params_false_rejected(self):
+        auth = dict(AUTH, params=False)
+        self.assertIn('params', self._error(CONTRAST_CI_LLM_AUTH=json.dumps(auth)))
+
+    def test_gateway_region_blank_uses_default(self):
+        self.assertEqual(self._config(AWS_REGION_NAME='  ').LLM_GATEWAY_REGION, 'us-east-1')
+
     def test_http_urls_rejected(self):
         self.assertIn('CONTRAST_CI_LLM_GATEWAY_URL', self._error(CONTRAST_CI_LLM_GATEWAY_URL='http://gateway.example'))
         auth = dict(AUTH, token_url='http://sts.example/token')

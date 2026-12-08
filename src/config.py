@@ -541,7 +541,9 @@ class Config:
             auth[key] = auth[key].strip()  # pasted values often carry stray whitespace
         if not auth["token_url"].startswith("https://"):
             raise ConfigurationError(auth_error + "'token_url' must be an https:// URL.")
-        params = auth.get("params") or {}
+        params = auth.get("params")
+        if params is None:
+            params = {}
         if not isinstance(params, dict) or not all(isinstance(v, str) for v in params.values()):
             raise ConfigurationError(auth_error + "'params' must be an object of string values.")
 
@@ -553,7 +555,7 @@ class Config:
         if ca_bundle and not os.path.isfile(ca_bundle):
             raise ConfigurationError(f"Error: CONTRAST_CI_LLM_CA_BUNDLE file not found: {ca_bundle}")
 
-        region = (self.env.get("AWS_REGION_NAME") or DEFAULT_GATEWAY_REGION).strip()
+        region = (self.env.get("AWS_REGION_NAME") or "").strip() or DEFAULT_GATEWAY_REGION
         if not re.match(_REGION_PATTERN, region):
             raise ConfigurationError(f"Error: Invalid AWS_REGION_NAME format: '{region}'")
 

@@ -804,10 +804,6 @@ class TestSubAgentExecutorCleanup(unittest.TestCase):
         # Assert - test passes if no exception raised
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TestGatewayAuthErrorStopsRun(unittest.TestCase):
     """A persistent gateway 401 must end the run once, not be swallowed as asyncio noise."""
 
@@ -830,3 +826,7 @@ class TestGatewayAuthErrorStopsRun(unittest.TestCase):
         self.assertIn("AGENT_FAILURE", mock_error_exit.call_args[0][1])
         logged = " ".join(str(c.args[0]) for c in mock_log.call_args_list)
         self.assertIn(GATEWAY_AUTH_MESSAGE, logged)
+
+
+if __name__ == '__main__':
+    unittest.main()

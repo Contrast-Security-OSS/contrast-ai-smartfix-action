@@ -597,6 +597,17 @@ class TestGatewayMode(unittest.TestCase):
         self.assertIs(kwargs["client"], self.handler_cls.return_value)
         self.assertEqual(args, {"model": "bedrock/converse/m", "messages": []})
 
+    def test_gateway_usage_callback_omits_bearer(self):
+        self.instance.model = "bedrock/converse/m"
+        self.instance.cost_accumulator = Mock()
+        self.instance._on_usage_event = Mock()
+        self.instance._log_cost_analysis = lambda r: SmartFixLiteLlm._log_cost_analysis(self.instance, r)
+        self._run(_gateway_config(), [{"usage": {"prompt_tokens": 10, "completion_tokens": 5}}])
+
+        self.assertEqual(self.instance.llm_client.acompletion.call_args.kwargs["api_key"], TOKEN_1)
+        self.instance._on_usage_event.assert_called_once()
+        self.assertNotIn(TOKEN_1, repr(self.instance._on_usage_event.call_args))
+
     def test_gateway_client_uses_ca_bundle(self):
         self._run(_gateway_config(), [{"ok": True}])
         self.handler_cls.assert_called_once_with(ssl_verify=CA_PATH, timeout=litellm.request_timeout)
