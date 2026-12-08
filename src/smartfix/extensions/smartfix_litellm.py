@@ -44,6 +44,7 @@ from src.smartfix.clients.byo_usage_client import UsageEventCallback
 from src.smartfix.shared.exceptions import TokenBalanceExhaustedError
 from src.config import get_config
 from src.utils import debug_log, log
+from src.smartfix.extensions.gateway_token_provider import GatewayTokenError
 
 # GenAI semantic convention metrics (OTel spec: gen-ai-metrics)
 # Lazily initialised so that get_meter() is called after initialize_otel() has installed
@@ -496,6 +497,9 @@ class SmartFixLiteLlm(LiteLlm):
             asyncio.TimeoutError,
             ConnectionError,
         )
+
+        if isinstance(error, GatewayTokenError):
+            return error.transient
 
         if isinstance(error, retryable_types):
             # Check for non-retryable API errors (4xx client errors except 429)

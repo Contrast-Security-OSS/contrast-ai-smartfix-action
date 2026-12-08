@@ -695,6 +695,15 @@ class TestGatewayMode(unittest.TestCase):
         self.assertEqual(config.gateway_token_provider.get_token.call_count, 1)
         self.instance.llm_client.acompletion.assert_not_awaited()
 
+    def test_gateway_transient_token_error_retried_with_backoff(self):
+        config = _gateway_config()
+        config.gateway_token_provider.get_token.side_effect = [
+            GatewayTokenError("token exchange failed: ReadTimeout", transient=True), TOKEN_1]
+        self._run(config, [{"ok": True}])
+        self.assertEqual(config.gateway_token_provider.get_token.call_count, 2)
+        self.sleep.assert_awaited_once()
+        self.assertEqual(self.instance.llm_client.acompletion.call_args.kwargs["api_key"], TOKEN_1)
+
     def test_gateway_error_messages_redacted(self):
         error = litellm.BadRequestError(message=f"echo Bearer {TOKEN_1}", llm_provider="bedrock", model="m")
         with patch("src.smartfix.extensions.smartfix_litellm.log") as log_mock:

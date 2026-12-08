@@ -21,7 +21,14 @@ REDACTED = "[REDACTED]"
 
 
 class GatewayTokenError(Exception):
-    """Token acquisition failed. The message never contains a token or secret."""
+    """Token acquisition failed. The message never contains a token or secret.
+
+    transient is True for timeouts, connection errors and 5xx, which a later attempt may get past.
+    """
+
+    def __init__(self, message: str, transient: bool = False):
+        super().__init__(message)
+        self.transient = transient
 
 
 class GatewayTokenProvider:
@@ -126,14 +133,14 @@ class GatewayTokenProvider:
                 logger.warning("%s failed: %s", step, type(e).__name__)
                 if tries_left:
                     continue
-                raise GatewayTokenError(f"{step} failed: {type(e).__name__}") from None
+                raise GatewayTokenError(f"{step} failed: {type(e).__name__}", transient=True) from None
             if response.status_code >= 500 and tries_left:
                 logger.warning("%s failed: HTTP %d, retrying once", step, response.status_code)
                 continue
             break
         if response.status_code != 200:
             logger.warning("%s failed: HTTP %d", step, response.status_code)
-            raise GatewayTokenError(f"{step} failed: HTTP {response.status_code}")
+            raise GatewayTokenError(f"{step} failed: HTTP {response.status_code}", transient=response.status_code >= 500)
         try:
             body = response.json()
         except ValueError:

@@ -257,6 +257,20 @@ class TestGatewayTokenProvider(unittest.TestCase):
         with self.assertRaises(GatewayTokenError) as ctx:
             provider.get_token()
         self.assertNotIn(OIDC_REQUEST_TOKEN, str(ctx.exception))
+        self.assertTrue(ctx.exception.transient)
+
+    def test_persistent_5xx_is_transient(self):
+        ep = Endpoints(exchange_responses=[httpx.Response(503), httpx.Response(503)])
+        with self.assertRaises(GatewayTokenError) as ctx:
+            make_provider(ep).get_token()
+        self.assertTrue(ctx.exception.transient)
+
+    def test_client_error_and_bad_body_not_transient(self):
+        for response in (httpx.Response(400, json={"error": "invalid_grant"}), httpx.Response(200, json={})):
+            with self.subTest(status=response.status_code):
+                with self.assertRaises(GatewayTokenError) as ctx:
+                    make_provider(Endpoints(exchange_responses=[response])).get_token()
+                self.assertFalse(ctx.exception.transient)
 
     def test_redact_replaces_token_and_secret(self):
         ep = Endpoints()
