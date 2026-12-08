@@ -25,13 +25,15 @@ This module tests the exponential backoff retry mechanism for LLM calls.
 """
 
 import asyncio
+import threading
 import unittest
 from unittest.mock import patch, AsyncMock, Mock
 
 import httpx
 import litellm
 
-from src.smartfix.extensions.smartfix_litellm import SmartFixLiteLlm
+from src.smartfix.extensions.gateway_token_provider import GatewayTokenError, GatewayTokenProvider
+from src.smartfix.extensions.smartfix_litellm import GatewayAuthError, SmartFixLiteLlm
 from src.smartfix.shared.exceptions import TokenBalanceExhaustedError
 
 
@@ -525,6 +527,215 @@ class TestSmartFixLiteLlmRetryConfig(unittest.TestCase):
         self.assertEqual(config.LLM_MAX_RETRIES, 1)
         self.assertEqual(config.LLM_INITIAL_RETRY_DELAY_SECONDS, 1)
         self.assertEqual(config.LLM_RETRY_MULTIPLIER, 2)
+
+
+TOKEN_1 = "gw-token-one"
+TOKEN_2 = "gw-token-two"
+GATEWAY_URL = "https://gateway.example"
+CA_PATH = "/tmp/gateway-ca.pem"
+
+
+def _auth_error(text="Unauthorized"):
+    return litellm.AuthenticationError(message=text, llm_provider="bedrock", model="m")
+
+
+def _gateway_config(ca_bundle=CA_PATH, tokens=(TOKEN_1, TOKEN_2)):
+    provider = Mock(spec=GatewayTokenProvider)
+    provider.get_token.side_effect = list(tokens)
+
+    def redact(text):
+        for t in (TOKEN_1, TOKEN_2):
+            text = text.replace(t, "[REDACTED]")
+        return text
+
+    provider.redact.side_effect = redact
+    config = Mock()
+    config.is_gateway_mode = True
+    config.gateway_token_provider = provider
+    config.LLM_GATEWAY_URL = GATEWAY_URL
+    config.LLM_GATEWAY_REGION = "us-east-1"
+    config.LLM_GATEWAY_CA_BUNDLE = ca_bundle
+    return config
+
+
+class TestGatewayMode(unittest.TestCase):
+    """Gateway mode: per-attempt bearer injection, refresh once on 401, redaction."""
+
+    def setUp(self):
+        self.instance = Mock(spec=SmartFixLiteLlm)
+        self.instance._additional_args = {}
+        self.instance._max_retries = 3
+        self.instance._initial_retry_delay = 0
+        self.instance._retry_multiplier = 2
+        self.instance.llm_client = Mock()
+        self.instance._is_retryable_exception = lambda e: SmartFixLiteLlm._is_retryable_exception(self.instance, e)
+        self.instance._log_cost_analysis.return_value = (0, 0, 0, 0)
+        self.instance._otel_context = None
+        self.handler_patch = patch("src.smartfix.extensions.smartfix_litellm.AsyncHTTPHandler")
+        self.handler_cls = self.handler_patch.start()
+        self.handler_cls.return_value.close = AsyncMock()
+        self.addCleanup(self.handler_patch.stop)
+
+    def _run(self, config, side_effect, args=None):
+        self.instance.llm_client.acompletion = AsyncMock(side_effect=side_effect)
+        args = args if args is not None else {"model": "bedrock/converse/m", "messages": []}
+        with patch("src.smartfix.extensions.smartfix_litellm.get_config", return_value=config), \
+                patch("src.smartfix.extensions.smartfix_litellm.debug_log"), \
+                patch("asyncio.sleep", new_callable=AsyncMock) as sleep:
+            self.sleep = sleep
+            return asyncio.new_event_loop().run_until_complete(
+                SmartFixLiteLlm._call_llm_with_retry(self.instance, args))
+
+    def test_gateway_injects_args_per_attempt(self):
+        args = {"model": "bedrock/converse/m", "messages": []}
+        self._run(_gateway_config(), [{"ok": True}], args=args)
+
+        kwargs = self.instance.llm_client.acompletion.call_args.kwargs
+        self.assertEqual(kwargs["api_key"], TOKEN_1)
+        self.assertEqual(kwargs["aws_bedrock_runtime_endpoint"], GATEWAY_URL)
+        self.assertEqual(kwargs["aws_region_name"], "us-east-1")
+        self.assertIs(kwargs["client"], self.handler_cls.return_value)
+        self.assertEqual(args, {"model": "bedrock/converse/m", "messages": []})
+
+    def test_gateway_usage_callback_omits_bearer(self):
+        self.instance.model = "bedrock/converse/m"
+        self.instance.cost_accumulator = Mock()
+        self.instance._on_usage_event = Mock()
+        self.instance._log_cost_analysis = lambda r: SmartFixLiteLlm._log_cost_analysis(self.instance, r)
+        self._run(_gateway_config(), [{"usage": {"prompt_tokens": 10, "completion_tokens": 5}}])
+
+        self.assertEqual(self.instance.llm_client.acompletion.call_args.kwargs["api_key"], TOKEN_1)
+        self.instance._on_usage_event.assert_called_once()
+        self.assertNotIn(TOKEN_1, repr(self.instance._on_usage_event.call_args))
+
+    def test_gateway_client_uses_ca_bundle(self):
+        self._run(_gateway_config(), [{"ok": True}])
+        self.handler_cls.assert_called_once_with(ssl_verify=CA_PATH, timeout=litellm.request_timeout)
+        self.handler_cls.return_value.close.assert_awaited_once()
+
+    def test_gateway_client_default_verification_without_ca(self):
+        self._run(_gateway_config(ca_bundle=None), [{"ok": True}])
+        # None, not True: litellm then still honors SSL_VERIFY and litellm.ssl_verify.
+        self.handler_cls.assert_called_once_with(ssl_verify=None, timeout=litellm.request_timeout)
+
+    def test_gateway_retries_without_rejected_temperature(self):
+        self.instance._additional_args = {"temperature": 0.2}
+        rejected = litellm.BadRequestError(
+            message="`temperature` is deprecated for this model.", llm_provider="bedrock", model="m")
+        args = {"model": "bedrock/converse/m", "messages": [], "temperature": 0.2}
+
+        self._run(_gateway_config(), [rejected, {"ok": True}], args=args)
+
+        first, second = self.instance.llm_client.acompletion.call_args_list
+        self.assertEqual(first.kwargs["temperature"], 0.2)
+        self.assertNotIn("temperature", second.kwargs)
+        self.assertEqual(second.kwargs["api_key"], TOKEN_2)
+        self.assertEqual(second.kwargs["aws_bedrock_runtime_endpoint"], GATEWAY_URL)
+
+    def test_gateway_token_fetched_off_event_loop(self):
+        config = _gateway_config()
+        threads = []
+
+        def get_token():
+            threads.append(threading.current_thread())
+            return TOKEN_1
+
+        config.gateway_token_provider.get_token.side_effect = get_token
+        self._run(config, [{"ok": True}])
+        self.assertIsNot(threads[0], threading.main_thread())
+
+    def test_gateway_client_keeps_call_timeout(self):
+        """A passed-in client bypasses litellm's own timeout setup, so the handler must carry it."""
+        self._run(_gateway_config(), [{"ok": True}], args={"model": "bedrock/converse/m", "messages": [], "timeout": 42})
+        self.handler_cls.assert_called_once_with(ssl_verify=CA_PATH, timeout=42)
+
+    def test_gateway_client_closed_after_failed_attempt(self):
+        with self.assertRaises(litellm.BadRequestError):
+            self._run(_gateway_config(), [litellm.BadRequestError(message="bad", llm_provider="bedrock", model="m")])
+        self.handler_cls.return_value.close.assert_awaited_once()
+
+    def test_gateway_401_refreshes_once_then_succeeds(self):
+        config = _gateway_config()
+        result = self._run(config, [_auth_error(), {"ok": True}])
+
+        self.assertEqual(result, {"ok": True})
+        config.gateway_token_provider.invalidate.assert_called_once_with(TOKEN_1)
+        calls = self.instance.llm_client.acompletion.call_args_list
+        self.assertEqual([c.kwargs["api_key"] for c in calls], [TOKEN_1, TOKEN_2])
+        self.sleep.assert_not_awaited()
+
+    def test_gateway_401_refresh_works_with_single_retry_budget(self):
+        self.instance._max_retries = 1
+        result = self._run(_gateway_config(), [_auth_error(), {"ok": True}])
+        self.assertEqual(result, {"ok": True})
+
+    def test_gateway_persistent_401_raises_gateway_auth_error(self):
+        with self.assertRaises(GatewayAuthError) as ctx:
+            self._run(_gateway_config(), [_auth_error(), _auth_error()])
+
+        self.assertIn("HTTP 401", str(ctx.exception))
+        self.assertIn("CONTRAST_CI_LLM_AUTH", str(ctx.exception))
+        self.assertEqual(self.instance.llm_client.acompletion.await_count, 2)
+        self.sleep.assert_not_awaited()
+
+    def test_gateway_403_not_refreshed(self):
+        config = _gateway_config()
+        # What litellm 1.81.10 raises for a gateway 403 on bedrock/converse (probed in WP2).
+        forbidden = litellm.APIConnectionError(message="BedrockException - forbidden", llm_provider="bedrock", model="m")
+        with self.assertRaises(litellm.APIConnectionError):
+            self._run(config, [forbidden])
+        config.gateway_token_provider.invalidate.assert_not_called()
+        self.assertEqual(self.instance.llm_client.acompletion.await_count, 1)
+
+    def test_gateway_token_error_not_retried(self):
+        config = _gateway_config()
+        config.gateway_token_provider.get_token.side_effect = GatewayTokenError("token exchange failed: HTTP 400")
+        with self.assertRaises(GatewayTokenError):
+            self._run(config, [{"ok": True}])
+        self.assertEqual(config.gateway_token_provider.get_token.call_count, 1)
+        self.instance.llm_client.acompletion.assert_not_awaited()
+
+    def test_gateway_transient_token_error_retried_with_backoff(self):
+        config = _gateway_config()
+        config.gateway_token_provider.get_token.side_effect = [
+            GatewayTokenError("token exchange failed: ReadTimeout", transient=True), TOKEN_1]
+        self._run(config, [{"ok": True}])
+        self.assertEqual(config.gateway_token_provider.get_token.call_count, 2)
+        self.sleep.assert_awaited_once()
+        self.assertEqual(self.instance.llm_client.acompletion.call_args.kwargs["api_key"], TOKEN_1)
+
+    def test_gateway_error_messages_redacted(self):
+        error = litellm.BadRequestError(message=f"echo Bearer {TOKEN_1}", llm_provider="bedrock", model="m")
+        with patch("src.smartfix.extensions.smartfix_litellm.log") as log_mock:
+            with self.assertRaises(litellm.BadRequestError) as ctx:
+                self._run(_gateway_config(), [error])
+
+        logged = " ".join(str(c.args[0]) for c in log_mock.call_args_list)
+        self.assertIn("[REDACTED]", logged)
+        self.assertNotIn(TOKEN_1, logged)
+        self.assertNotIn(TOKEN_1, str(ctx.exception))
+
+    def test_gateway_retry_debug_log_redacted(self):
+        error = litellm.RateLimitError(
+            message=f"slow down {TOKEN_1}", llm_provider="bedrock", model="m",
+            response=httpx.Response(429, request=httpx.Request("POST", GATEWAY_URL)))
+        config = _gateway_config(tokens=(TOKEN_1, TOKEN_1))
+        self.instance.llm_client.acompletion = AsyncMock(side_effect=[error, {"ok": True}])
+        with patch("src.smartfix.extensions.smartfix_litellm.get_config", return_value=config), \
+                patch("src.smartfix.extensions.smartfix_litellm.debug_log") as debug_mock, \
+                patch("asyncio.sleep", new_callable=AsyncMock):
+            asyncio.new_event_loop().run_until_complete(
+                SmartFixLiteLlm._call_llm_with_retry(self.instance, {"model": "bedrock/converse/m"}))
+        logged = " ".join(str(c.args[0]) for c in debug_mock.call_args_list)
+        self.assertNotIn(TOKEN_1, logged)
+
+    def test_non_gateway_args_unchanged(self):
+        config = Mock()
+        config.is_gateway_mode = False
+        args = {"model": "bedrock/m", "messages": []}
+        self._run(config, [{"ok": True}], args=args)
+        self.assertEqual(self.instance.llm_client.acompletion.call_args.kwargs, args)
+        self.handler_cls.assert_not_called()
 
 
 if __name__ == '__main__':

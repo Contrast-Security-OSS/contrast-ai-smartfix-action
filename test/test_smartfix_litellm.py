@@ -556,6 +556,47 @@ class TestLogCostAnalysisReturnValue(unittest.TestCase):
         self.assertEqual(result, (0, 0, 0, 0))
 
 
+class TestLogCostAnalysisUnpricedModel(unittest.TestCase):
+    """A model with no LiteLLM price (e.g. a gateway alias) still reports token usage."""
+
+    USAGE = {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150,
+             "cache_read_input_tokens": 20, "cache_creation_input_tokens": 10}
+
+    def _response(self):
+        response = Mock()
+        response.get = lambda key, default=None: {"usage": self.USAGE}.get(key, default)
+        return response
+
+    def _model(self, name):
+        self.on_usage = Mock()
+        with patch('litellm.completion'):
+            return SmartFixLiteLlm(model=name, on_usage_event=self.on_usage)
+
+    @patch('src.smartfix.extensions.smartfix_litellm.debug_log')
+    def test_unpriced_model_reports_tokens_with_zero_cost(self, _mock_log):
+        model = self._model("bedrock/gateway-alias-with-no-price")
+
+        result = model._log_cost_analysis(self._response())
+
+        self.assertEqual(result, (100, 50, 20, 10))
+        self.on_usage.assert_called_once_with(
+            model="bedrock/gateway-alias-with-no-price", input_tokens=100, output_tokens=50,
+            cache_read_tokens=20, cache_write_tokens=10, cost_usd=0.0,
+        )
+        stats = model.cost_accumulator
+        self.assertEqual((stats.call_count, stats.total_new_input_tokens, stats.total_output_tokens), (1, 100, 50))
+        self.assertEqual(stats.total_new_input_cost + stats.total_output_cost, 0.0)
+
+    @patch('src.smartfix.extensions.smartfix_litellm.debug_log')
+    def test_priced_model_still_reports_cost(self, _mock_log):
+        model = self._model("bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0")
+
+        model._log_cost_analysis(self._response())
+
+        self.assertGreater(self.on_usage.call_args.kwargs["cost_usd"], 0.0)
+        self.assertEqual(model.cost_accumulator.call_count, 1)
+
+
 class TestCallLlmWithRetryOtelSpan(unittest.TestCase):
     """OTel span is created per attempt in _call_llm_with_retry()."""
 

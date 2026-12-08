@@ -52,6 +52,12 @@ class TestConfigIntegration(unittest.TestCase):
         self.assertTrue(config.USE_CONTRAST_LLM)
         self.assertEqual(config.AGENT_MODEL, 'bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0')
 
+    def test_gateway_mode_off_by_default(self):
+        """Without CONTRAST_CI_LLM_GATEWAY_URL, no gateway provider is built."""
+        config = get_config(testing=True)
+        self.assertFalse(config.is_gateway_mode)
+        self.assertIsNone(config.gateway_token_provider)
+
     def test_enable_anthropic_prompt_caching_default(self):
         """Test that ENABLE_ANTHROPIC_PROMPT_CACHING defaults to True."""
         reset_config()

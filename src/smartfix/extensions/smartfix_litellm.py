@@ -32,6 +32,7 @@ from google.adk.models.lite_llm import LiteLlm, _get_completion_inputs
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from litellm import Message
+from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from pydantic import Field
 from opentelemetry import context as otel_context
 from opentelemetry.trace import StatusCode
@@ -43,6 +44,7 @@ from src.smartfix.clients.byo_usage_client import UsageEventCallback
 from src.smartfix.shared.exceptions import TokenBalanceExhaustedError
 from src.config import get_config
 from src.utils import debug_log, log
+from src.smartfix.extensions.gateway_token_provider import GatewayTokenError
 
 # GenAI semantic convention metrics (OTel spec: gen-ai-metrics)
 # Lazily initialised so that get_meter() is called after initialize_otel() has installed
@@ -51,6 +53,36 @@ from src.utils import debug_log, log
 # be silently discarded.
 _token_usage_histogram = None
 _operation_duration_histogram = None
+
+
+class GatewayAuthError(Exception):
+    """The LLM gateway rejected a freshly exchanged token."""
+
+
+GATEWAY_AUTH_MESSAGE = (
+    "LLM gateway rejected the token twice (HTTP 401). Check CONTRAST_CI_LLM_AUTH and the gateway's JWT settings."
+)
+
+UNPRICED_MODEL_INFO = {
+    "input_cost_per_token": 0.0,
+    "output_cost_per_token": 0.0,
+    "cache_read_input_token_cost": 0.0,
+    "cache_creation_input_token_cost": 0.0,
+}
+
+
+def _scrub_exception(error: Exception, redact) -> None:
+    """Redact a bearer from an exception in place, so callers that log str(error) can't leak it."""
+    for attr in ("message", "body"):
+        value = getattr(error, attr, None)
+        if isinstance(value, str):
+            setattr(error, attr, redact(value))
+    error.args = tuple(redact(a) if isinstance(a, str) else a for a in error.args)
+    # litellm raises mapped errors inside except blocks; the chained raw error can echo the bearer
+    # and would be printed in tracebacks and OTel exception.stacktrace.
+    error.__cause__ = None
+    error.__context__ = None
+    error.__suppress_context__ = True
 
 
 def _get_token_usage_histogram():
@@ -466,6 +498,9 @@ class SmartFixLiteLlm(LiteLlm):
             ConnectionError,
         )
 
+        if isinstance(error, GatewayTokenError):
+            return error.transient
+
         if isinstance(error, retryable_types):
             # Check for non-retryable API errors (4xx client errors except 429)
             if isinstance(error, litellm.APIError):
@@ -497,9 +532,14 @@ class SmartFixLiteLlm(LiteLlm):
         # Avoid eagerly evaluating self.model (which may be a mock attribute in tests)
         model = completion_args["model"] if "model" in completion_args else self.model
         provider_name = _derive_system(model)
+        config = get_config()
+        gateway = config.gateway_token_provider if config.is_gateway_mode else None
+        refreshed = False
 
         attempt = 0
         while attempt < self._max_retries:
+            call_args = completion_args
+            token = client = None
             with otel_provider.start_span(f"chat {model}", context=self._otel_context) as llm_span:
                 llm_span.set_attribute("gen_ai.system", provider_name)
                 llm_span.set_attribute("gen_ai.request.model", model)
@@ -511,10 +551,26 @@ class SmartFixLiteLlm(LiteLlm):
 
                 t_start = time.monotonic()
                 try:
+                    if gateway:
+                        # get_token does blocking HTTP on refresh; keep it off the event loop.
+                        token = await asyncio.to_thread(gateway.get_token)
+                        # Per attempt: each agent run has its own event loop, and the CA must not go global.
+                        # A passed-in client bypasses litellm's own timeout setup, so carry the call's timeout.
+                        client = AsyncHTTPHandler(
+                            ssl_verify=config.LLM_GATEWAY_CA_BUNDLE or None,  # None keeps litellm's SSL_VERIFY / ssl_verify
+                            timeout=completion_args.get("timeout") or litellm.request_timeout,
+                        )
+                        call_args = {
+                            **completion_args,
+                            "api_key": token,
+                            "aws_bedrock_runtime_endpoint": config.LLM_GATEWAY_URL,
+                            "aws_region_name": config.LLM_GATEWAY_REGION,
+                            "client": client,
+                        }
                     # Clear any host left by a prior (possibly non-LLM) httpx call so the
                     # server.address read below reflects only this call's endpoint, or None.
                     otel_provider.clear_last_request_host()
-                    response = await self.llm_client.acompletion(**completion_args)
+                    response = await self.llm_client.acompletion(**call_args)
                     elapsed = time.monotonic() - t_start
 
                     input_tokens, output_tokens, cache_read, cache_write = self._log_cost_analysis(response)
@@ -567,6 +623,8 @@ class SmartFixLiteLlm(LiteLlm):
                     last_error = e
                     llm_span.set_status(StatusCode.ERROR)
                     llm_span.set_attribute("error.type", type(e).__name__)
+                    if gateway:
+                        _scrub_exception(e, gateway.redact)
                     llm_span.record_exception(e)
                     try:
                         _get_operation_duration_histogram().record(elapsed, {
@@ -577,6 +635,15 @@ class SmartFixLiteLlm(LiteLlm):
                         })
                     except Exception:
                         pass
+
+                    if gateway and isinstance(e, litellm.AuthenticationError):
+                        if refreshed:
+                            log(GATEWAY_AUTH_MESSAGE, is_error=True)
+                            raise GatewayAuthError(GATEWAY_AUTH_MESSAGE) from None
+                        refreshed = True
+                        gateway.invalidate(token)
+                        debug_log("LLM gateway returned 401, refreshing the token once")
+                        continue  # the refresh does not use up a retry
 
                     if isinstance(e, litellm.APIError) and getattr(e, 'status_code', None) == 402:
                         llm_span.set_attribute("contrast.smartfix.token_balance_exhausted", True)
@@ -610,7 +677,10 @@ class SmartFixLiteLlm(LiteLlm):
                             f"{type(e).__name__}: {e}",
                             is_error=True
                         )
-            attempt += 1
+                    attempt += 1
+                finally:
+                    if client is not None:
+                        await client.close()
 
         raise last_error
 
@@ -699,7 +769,12 @@ class SmartFixLiteLlm(LiteLlm):
 
         # Calculate and log costs
         try:
-            model_info = litellm.get_model_info(self.model)
+            try:
+                model_info = litellm.get_model_info(self.model)
+            except Exception:
+                # Unpriced model (e.g. a gateway alias): still report tokens, with cost 0, never a guessed price.
+                debug_log(f"No LiteLLM price for {self.model}, reporting tokens with cost 0")
+                model_info = UNPRICED_MODEL_INFO
 
             input_cost_per_token = model_info.get("input_cost_per_token", 3e-06)
             output_cost_per_token = model_info.get("output_cost_per_token", 1.5e-05)

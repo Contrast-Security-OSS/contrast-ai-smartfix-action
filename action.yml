@@ -58,6 +58,24 @@ inputs:
   aws_region:
     description: 'AWS Region for Bedrock (required for ALL Bedrock authentication methods: IAM credentials or bearer token)'
     required: false
+  llm_gateway_url:
+    description: >
+      Base URL of an LLM gateway that fronts AWS Bedrock. Enables gateway mode: each Bedrock call goes to this URL
+      with a bearer from exchanging the GitHub OIDC token (needs 'permissions: id-token: write'). No AWS credentials needed.
+    required: false
+    default: ''
+  llm_auth:
+    description: 'Gateway mode token exchange settings as JSON: {"token_url": "...", "audience": "...", "params": {...}}'
+    required: false
+    default: ''
+  llm_client_secret:
+    description: 'Optional client secret for the gateway token exchange, sent as HTTP Basic with params.client_id. Pass from a secret.'
+    required: false
+    default: ''
+  llm_ca_bundle:
+    description: 'Optional path on the runner to a PEM CA bundle for the token exchange and gateway calls only.'
+    required: false
+    default: ''
   azure_api_key:
     description: 'Azure API Key for Azure OpenAI'
     required: false
@@ -467,6 +485,11 @@ runs:
         # --- AWS Bedrock API Bearer Token (LiteLLM) ---
         AWS_BEARER_TOKEN_BEDROCK: ${{ inputs.aws_bearer_token_bedrock }}
         AWS_REGION_NAME: ${{ inputs.aws_region || env.AWS_REGION }}
+        # --- LLM Gateway mode (GitHub OIDC token exchange) ---
+        CONTRAST_CI_LLM_GATEWAY_URL: ${{ inputs.llm_gateway_url }}
+        CONTRAST_CI_LLM_AUTH: ${{ inputs.llm_auth }}
+        CONTRAST_CI_LLM_CLIENT_SECRET: ${{ inputs.llm_client_secret }}
+        CONTRAST_CI_LLM_CA_BUNDLE: ${{ inputs.llm_ca_bundle }}
         # --- Azure Credentials for Azure OpenAI (LiteLLM) ---
         AZURE_API_KEY: ${{ inputs.azure_api_key }}
         AZURE_API_BASE: ${{ inputs.azure_api_base }}
