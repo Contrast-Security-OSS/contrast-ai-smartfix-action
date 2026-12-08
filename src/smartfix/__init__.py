@@ -9,7 +9,7 @@ domain-driven modules:
 
 Import what you need from its module, for example
 ``from src.smartfix.extensions import SmartFixLiteLlm``. This package imports
-nothing itself: src.config imports src.smartfix.config, so pulling in the LLM
+none of its submodules: src.config imports src.smartfix.config, so pulling in the LLM
 extensions here would create an import cycle through src.utils.
 """
 

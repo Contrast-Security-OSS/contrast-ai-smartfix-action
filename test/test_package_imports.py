@@ -1,4 +1,3 @@
-import os
 import pathlib
 import subprocess
 import sys
@@ -13,8 +12,7 @@ class TestPackageImports(unittest.TestCase):
     def _run(self, code: str) -> subprocess.CompletedProcess:
         # A fresh interpreter: in-process, other tests have already imported these modules.
         return subprocess.run(
-            [sys.executable, "-c", code], cwd=REPO_ROOT, env=os.environ.copy(),
-            capture_output=True, text=True, timeout=120,
+            [sys.executable, "-c", code], cwd=REPO_ROOT, capture_output=True, text=True, timeout=120,
         )
 
     def test_extensions_exported_after_config_loads_first(self):
@@ -29,10 +27,20 @@ class TestPackageImports(unittest.TestCase):
     def test_extensions_import_first_also_works(self):
         result = self._run(
             "from src.smartfix.extensions import SmartFixLiteLlm, SmartFixLlmAgent\n"
-            "import src.config\n"
-            "print('ok')"
+            "import src.config"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_gateway_token_provider_import_first_works(self):
+        # The lazy import config.py makes in gateway mode.
+        result = self._run(
+            "import src.smartfix.extensions.gateway_token_provider\n"
+            "import src.config\n"
+            "import src.smartfix.extensions as e\n"
+            "print(sorted(e.__all__))"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "['SmartFixLiteLlm', 'SmartFixLlmAgent']")
 
 
 if __name__ == '__main__':
