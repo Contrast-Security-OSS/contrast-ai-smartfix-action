@@ -56,7 +56,7 @@ inputs:
     description: 'AWS Bedrock API Bearer Token (alternative to AWS IAM credentials)'
     required: false
   aws_region:
-    description: 'AWS Region for Bedrock (required for ALL Bedrock authentication methods: IAM credentials or bearer token)'
+    description: 'AWS Region for Bedrock. Required for IAM credentials and bearer token auth. In gateway mode, optional: the Bedrock region behind the gateway (falls back to AWS_REGION, then us-east-1).'
     required: false
   llm_gateway_url:
     description: >

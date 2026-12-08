@@ -54,7 +54,8 @@ jobs:
       # Option C: Use your organization's LLM gateway in front of Bedrock (no AWS credentials on the runner)
       # SmartFix exchanges the workflow's GitHub OIDC token for a short-lived gateway token.
       # Omit the "Configure AWS Credentials" step above, uncomment "id-token: write" under permissions,
-      # set agent_model to a bedrock/converse/ model, and uncomment the LLM gateway inputs below.
+      # set use_contrast_llm to 'false', set agent_model to a bedrock/converse/ model,
+      # and uncomment the LLM gateway inputs below with your own values.
       # See "AWS Bedrock through your own LLM gateway" in docs/smartfix_coding_agent.md.
 
       - name: Checkout repository
@@ -102,13 +103,12 @@ jobs:
           # anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # --- AWS Bedrock API Key (Alternative to IAM credentials, less secure) ---
           # aws_bearer_token_bedrock: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
-          # aws_region: ${{ vars.AWS_REGION }}
+          # aws_region: ${{ vars.AWS_REGION }} # Options B and C. Option C: optional, the Bedrock region behind the gateway
           # --- LLM gateway (Option C) ---
-          # llm_gateway_url: ${{ vars.CONTRAST_CI_LLM_GATEWAY_URL }}
-          # llm_auth: ${{ vars.CONTRAST_CI_LLM_AUTH }}
-          # llm_client_secret: ${{ secrets.CONTRAST_CI_LLM_CLIENT_SECRET }} # optional
-          # llm_ca_bundle: ${{ vars.CONTRAST_CI_LLM_CA_BUNDLE }} # optional
-          # aws_region: ${{ vars.AWS_REGION }} # optional, Bedrock region behind the gateway, default us-east-1
+          # llm_gateway_url: 'https://llm-gateway.example.com'
+          # llm_auth: '{"token_url": "https://sts.example.com/token", "audience": "api://smartfix"}'
+          # llm_client_secret: ${{ secrets.LLM_CLIENT_SECRET }} # optional, only if your token service needs one
+          # llm_ca_bundle: '/path/on/runner/ca.pem' # optional, only for a private CA
           # --- Azure Open API Credentials ---
           # azure_api_key: ${{ secrets.AZURE_API_KEY }}
           # azure_api_base: ${{ secrets.AZURE_API_BASE }}
