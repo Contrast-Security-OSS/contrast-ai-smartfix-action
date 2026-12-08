@@ -534,11 +534,12 @@ class SmartFixLiteLlm(LiteLlm):
                 t_start = time.monotonic()
                 try:
                     if gateway:
-                        token = gateway.get_token()
+                        # get_token does blocking HTTP on refresh; keep it off the event loop.
+                        token = await asyncio.to_thread(gateway.get_token)
                         # Per attempt: each agent run has its own event loop, and the CA must not go global.
                         # A passed-in client bypasses litellm's own timeout setup, so carry the call's timeout.
                         client = AsyncHTTPHandler(
-                            ssl_verify=config.LLM_GATEWAY_CA_BUNDLE or True,
+                            ssl_verify=config.LLM_GATEWAY_CA_BUNDLE or None,  # None keeps litellm's SSL_VERIFY / ssl_verify
                             timeout=completion_args.get("timeout") or litellm.request_timeout,
                         )
                         call_args = {

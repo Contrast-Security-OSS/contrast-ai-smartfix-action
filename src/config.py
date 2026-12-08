@@ -23,10 +23,11 @@ import sys
 import json
 from pathlib import Path
 from urllib.parse import urlparse
-from typing import Optional, Any, Dict, List
+from typing import TYPE_CHECKING, Optional, Any, Dict, List
 
 from src.smartfix.config.command_validator import validate_command, CommandValidationError
-from src.smartfix.extensions.gateway_token_provider import GatewayTokenProvider
+if TYPE_CHECKING:
+    from src.smartfix.extensions.gateway_token_provider import GatewayTokenProvider
 
 DEFAULT_GATEWAY_REGION = "us-east-1"
 _REGION_PATTERN = r'^[a-z][a-z0-9-]*[a-z0-9]$'
@@ -222,7 +223,7 @@ class Config:
         self.LLM_GATEWAY_URL: Optional[str] = None
         self.LLM_GATEWAY_REGION: str = DEFAULT_GATEWAY_REGION
         self.LLM_GATEWAY_CA_BUNDLE: Optional[str] = None
-        self.gateway_token_provider: Optional[GatewayTokenProvider] = None
+        self.gateway_token_provider: Optional["GatewayTokenProvider"] = None
         gateway_url = (self._get_env_var("CONTRAST_CI_LLM_GATEWAY_URL", required=False) or "").strip()
         if gateway_url and self.RUN_TASK == "generate_fix":
             self._configure_gateway(gateway_url)
@@ -559,6 +560,9 @@ class Config:
         self.LLM_GATEWAY_URL = gateway_url
         self.LLM_GATEWAY_REGION = region
         self.LLM_GATEWAY_CA_BUNDLE = ca_bundle
+        # Imported here: the extensions package imports src.config, so a top-level import is circular.
+        from src.smartfix.extensions.gateway_token_provider import GatewayTokenProvider
+
         self.gateway_token_provider = GatewayTokenProvider(
             token_url=auth["token_url"], audience=auth["audience"], params=params,
             client_secret=client_secret, ca_bundle=ca_bundle,

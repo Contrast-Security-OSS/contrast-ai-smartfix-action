@@ -96,10 +96,10 @@ class GatewayTokenProvider:
 
     def _exchange(self, subject_token: str) -> tuple[str, int]:
         data = {
+            **self._params,  # first, so params can't override the exchange fields
             "grant_type": TOKEN_EXCHANGE_GRANT,
             "subject_token": subject_token,
             "subject_token_type": JWT_TOKEN_TYPE,
-            **self._params,
         }
         auth = (self._params["client_id"], self._client_secret) if self._client_secret else None
         body = self._call(self._http, "token exchange", "POST", self._token_url, data=data, auth=auth)

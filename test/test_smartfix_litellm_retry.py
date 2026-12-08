@@ -25,6 +25,7 @@ This module tests the exponential backoff retry mechanism for LLM calls.
 """
 
 import asyncio
+import threading
 import unittest
 from unittest.mock import patch, AsyncMock, Mock
 
@@ -540,7 +541,20 @@ class TestGatewayMode(unittest.TestCase):
 
     def test_gateway_client_default_verification_without_ca(self):
         self._run(_gateway_config(ca_bundle=None), [{"ok": True}])
-        self.handler_cls.assert_called_once_with(ssl_verify=True, timeout=litellm.request_timeout)
+        # None, not True: litellm then still honors SSL_VERIFY and litellm.ssl_verify.
+        self.handler_cls.assert_called_once_with(ssl_verify=None, timeout=litellm.request_timeout)
+
+    def test_gateway_token_fetched_off_event_loop(self):
+        config = _gateway_config()
+        threads = []
+
+        def get_token():
+            threads.append(threading.current_thread())
+            return TOKEN_1
+
+        config.gateway_token_provider.get_token.side_effect = get_token
+        self._run(config, [{"ok": True}])
+        self.assertIsNot(threads[0], threading.main_thread())
 
     def test_gateway_client_keeps_call_timeout(self):
         """A passed-in client bypasses litellm's own timeout setup, so the handler must carry it."""

@@ -1,7 +1,9 @@
 """Tests for LLM gateway mode configuration (CONTRAST_CI_LLM_* variables)."""
 
 import json
+import ast
 import os
+import pathlib
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -9,6 +11,7 @@ from unittest.mock import patch
 from src.config import Config, ConfigurationError, reset_config
 
 AUTH = {"token_url": "https://sts.example/token", "audience": "api://acme", "params": {"client_id": "smartfix"}}
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 MODEL = "bedrock/converse/us.anthropic.claude-sonnet-4-5-20250929-v1:0"
 
 
@@ -51,7 +54,7 @@ class TestGatewayConfig(unittest.TestCase):
             self._config(**overrides)
         return str(ctx.exception)
 
-    @patch('src.config.GatewayTokenProvider')
+    @patch('src.smartfix.extensions.gateway_token_provider.GatewayTokenProvider')
     def test_gateway_mode_builds_provider(self, provider_cls):
         with tempfile.NamedTemporaryFile(suffix='.pem') as ca:
             config = self._config(CONTRAST_CI_LLM_CLIENT_SECRET='s3cret', CONTRAST_CI_LLM_CA_BUNDLE=ca.name)
@@ -66,7 +69,7 @@ class TestGatewayConfig(unittest.TestCase):
                 client_secret='s3cret', ca_bundle=ca.name,
             )
 
-    @patch('src.config.GatewayTokenProvider')
+    @patch('src.smartfix.extensions.gateway_token_provider.GatewayTokenProvider')
     def test_gateway_values_trimmed(self, provider_cls):
         padded = {"token_url": " https://sts.example/token\n", "audience": " api://acme ", "params": {"client_id": "smartfix"}}
         with tempfile.NamedTemporaryFile(suffix='.pem') as ca:
@@ -159,6 +162,12 @@ class TestGatewayConfig(unittest.TestCase):
         self.assertFalse(iam.is_gateway_mode)
         message = self._error(**native)
         self.assertIn('AWS credentials', message)
+
+    def test_config_does_not_import_extensions_at_module_level(self):
+        # The extensions package imports src.config, so a top-level import back is circular.
+        tree = ast.parse((REPO_ROOT / "src" / "config.py").read_text())
+        top_level = [n.module for n in tree.body if isinstance(n, ast.ImportFrom)]
+        self.assertFalse([m for m in top_level if m and m.startswith("src.smartfix.extensions")])
 
 
 if __name__ == '__main__':

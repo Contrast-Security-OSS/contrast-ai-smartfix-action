@@ -91,6 +91,16 @@ class TestGatewayTokenProvider(unittest.TestCase):
             "scope": "llm",
         })
 
+    def test_params_cannot_override_exchange_fields(self):
+        ep = Endpoints()
+        provider = make_provider(ep, params={"client_id": "smartfix", "grant_type": "x", "subject_token": "y"})
+
+        provider.get_token()
+
+        sent = form(ep.exchange_requests[0])
+        self.assertEqual(sent["grant_type"], "urn:ietf:params:oauth:grant-type:token-exchange")
+        self.assertEqual(sent["subject_token"], OIDC_JWT)
+
     def test_token_cached_until_skew(self):
         ep = Endpoints()
         clock = FakeClock()
