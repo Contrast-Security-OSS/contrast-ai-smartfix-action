@@ -1,93 +1,27 @@
 """Contrast AI SmartFix Library
 
-This library provides reusable SmartFix functionality for vulnerability remediation
-that is independent of specific SCM providers and deployment environments.
+Reusable SmartFix functionality for vulnerability remediation, organized into
+domain-driven modules:
+- domains: vulnerability, agents, scm and workflow logic
+- extensions: enhanced LLM integrations (SmartFixLiteLlm, SmartFixLlmAgent)
+- config: configuration and command validation
+- shared: shared utilities
 
-The library is organized into domain-driven modules:
-- domains.vulnerability: Vulnerability processing and remediation logic
-- domains.agents: AI agent orchestration and management
-- domains.scm: Source control management abstractions
-- domains.workflow: Workflow orchestration and execution
-- extensions: Enhanced LLM integrations and extensions
-- config: Configuration management and dependency injection
-- shared: Shared utilities and common functionality
-
-Example usage:
-    ```python
-    from smartfix import SmartFixAgent, SmartFixConfig
-    from smartfix.extensions import SmartFixLiteLlm, SmartFixLlmAgent
-
-    # Create configuration
-    config = SmartFixConfig(
-        llm_provider="anthropic",
-        model="claude-3-sonnet-20240229"
-    )
-
-    # Create agent
-    agent = SmartFixAgent(config=config)
-
-    # Process vulnerability
-    result = agent.process_vulnerability(
-        repo_path="/path/to/repo",
-        vulnerability_data=vuln_data,
-        prompts=prompts
-    )
-    ```
-
-For testing harness integration:
-    ```python
-    # Import the core agent for batch processing
-    from smartfix import SmartFixAgent
-    from smartfix.config import SmartFixConfig
-
-    # Create agent in testing mode
-    config = SmartFixConfig(testing_mode=True)
-    agent = SmartFixAgent(config=config)
-
-    # Batch process multiple vulnerabilities
-    results = []
-    for vuln in vulnerabilities:
-        result = agent.process_vulnerability(
-            repo_path=test_repo_path,
-            vulnerability_data=vuln,
-            prompts=prompts
-        )
-        results.append(result)
-    ```
+Import what you need from its module, for example
+``from src.smartfix.extensions import SmartFixLiteLlm``. This package imports
+nothing itself: src.config imports src.smartfix.config, so pulling in the LLM
+extensions here would create an import cycle through src.utils.
 """
+
+import warnings
 
 __version__ = "1.0.0-dev"
 __author__ = "Contrast Security"
 __description__ = "AI-powered vulnerability remediation library"
 
-# Core library exports - these will be available as components are implemented
-__all__ = [
-    # Metadata
-    "__version__",
-    "__author__",
-    "__description__",
+__all__ = ["__version__", "__author__", "__description__"]
 
-    # Core interfaces (to be implemented in later tasks)
-    # "SmartFixAgent",           # Main agent interface
-    # "SmartFixConfig",          # Configuration management
-    # "CodingAgentStrategy",     # Agent strategy interface
-    # "RemediationWorkflow",     # Workflow orchestration
-    # "RemediationContext",      # Vulnerability context
-    # "BuildResult",             # Build execution results
-    # "ScmProvider",             # SCM abstraction interface
-]
-
-# Enhanced LLM extensions are already available
-try:
-    from .extensions import SmartFixLiteLlm, SmartFixLlmAgent  # noqa: F401
-    __all__.extend(["SmartFixLiteLlm", "SmartFixLlmAgent"])
-except ImportError:
-    # Extensions may not be available in all environments
-    pass
-
-# Future imports will be added as components are implemented:
-# from .domains.agents import SmartFixAgent, CodingAgentStrategy
-# from .domains.workflow import RemediationWorkflow
-# from .domains.vulnerability import RemediationContext
-# from .domains.scm import ScmProvider
-# from .config import SmartFixConfig
+# Suppress Pydantic field shadowing warnings from the ADK library (SequentialAgent.config_type
+# shadows BaseAgent.config_type). Set here so they apply before any submodule imports ADK.
+warnings.filterwarnings('ignore', message='.*config_type.*shadows.*', category=UserWarning)
+warnings.filterwarnings('ignore', message='.*shadows an attribute.*', category=UserWarning)
