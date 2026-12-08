@@ -30,6 +30,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  # id-token: write # Required only for Option C (LLM gateway)
 
 jobs:
   run_smartfix:
@@ -49,6 +50,12 @@ jobs:
       # Option B: Use Bedrock API Keys (Simpler but less secure)
       # If using API keys, omit the "Configure AWS Credentials" step above
       # and uncomment the aws_bearer_token_bedrock and aws_region lines below in the action inputs
+
+      # Option C: Use your organization's LLM gateway in front of Bedrock (no AWS credentials on the runner)
+      # SmartFix exchanges the workflow's GitHub OIDC token for a short-lived gateway token.
+      # Omit the "Configure AWS Credentials" step above, uncomment "id-token: write" under permissions,
+      # set agent_model to a bedrock/converse/ model, and uncomment the LLM gateway inputs below.
+      # See "AWS Bedrock through your own LLM gateway" in docs/smartfix_coding_agent.md.
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -96,6 +103,12 @@ jobs:
           # --- AWS Bedrock API Key (Alternative to IAM credentials, less secure) ---
           # aws_bearer_token_bedrock: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
           # aws_region: ${{ vars.AWS_REGION }}
+          # --- LLM gateway (Option C) ---
+          # llm_gateway_url: ${{ vars.CONTRAST_CI_LLM_GATEWAY_URL }}
+          # llm_auth: ${{ vars.CONTRAST_CI_LLM_AUTH }}
+          # llm_client_secret: ${{ secrets.CONTRAST_CI_LLM_CLIENT_SECRET }} # optional
+          # llm_ca_bundle: ${{ vars.CONTRAST_CI_LLM_CA_BUNDLE }} # optional
+          # aws_region: ${{ vars.AWS_REGION }} # optional, Bedrock region behind the gateway, default us-east-1
           # --- Azure Open API Credentials ---
           # azure_api_key: ${{ secrets.AZURE_API_KEY }}
           # azure_api_base: ${{ secrets.AZURE_API_BASE }}

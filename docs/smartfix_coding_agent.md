@@ -164,6 +164,8 @@ If you set `use_contrast_llm: 'false'`, you can provide your own LLM credentials
 * **AWS Bedrock through your own LLM gateway (gateway mode):** use this when Bedrock is only reachable through a gateway your organization runs that accepts a short-lived bearer token instead of AWS credentials.
   * SmartFix requests the workflow's GitHub OIDC token, exchanges it at your token service (RFC 8693 token exchange) for a bearer, and sends every Bedrock call to the gateway with that bearer. No AWS credentials are needed on the runner. The bearer is reused until shortly before it expires and refreshed once if the gateway answers 401.
   * The job needs `permissions: id-token: write`.
+  * Your token service decides which workflows may get a token. The GitHub OIDC token it receives carries `repository_owner` and `job_workflow_ref` claims. When you call this action from your own workflow, `job_workflow_ref` names that workflow file (for example `my-org/my-repo/.github/workflows/smartfix.yml@refs/heads/main`). When SmartFix runs through the Contrast GitHub App, it names Contrast's reusable workflow instead (`Contrast-Security-OSS/contrast-ci/.github/workflows/contrast-orchestrator.yml@...`). Allow the one your setup uses.
+  * Timeouts, connection errors and 5xx responses from the token service are retried with the same backoff as LLM calls. A 4xx response, or a response without `access_token`, stops the run with a message naming the failed step.
   * Set `use_contrast_llm: 'false'` and an `agent_model` that starts with `bedrock/`, preferably `bedrock/converse/...` (e.g. `bedrock/converse/us.anthropic.claude-sonnet-4-5-20250929-v1:0`).
   * Inputs:
     * `llm_gateway_url`: the gateway's base URL, `https://` only. Setting it turns gateway mode on.
@@ -184,10 +186,11 @@ If you set `use_contrast_llm: 'false'`, you can provide your own LLM credentials
         # ... other configuration ...
         use_contrast_llm: 'false'
         agent_model: 'bedrock/converse/us.anthropic.claude-sonnet-4-5-20250929-v1:0'
-        llm_gateway_url: 'https://gateway.example'
-        llm_auth: '{"token_url": "https://sts.example/token", "audience": "api://smartfix", "params": {"client_id": "smartfix"}}'
-        llm_client_secret: ${{ secrets.SMARTFIX_LLM_CLIENT_SECRET }}
+        llm_gateway_url: ${{ vars.CONTRAST_CI_LLM_GATEWAY_URL }} # e.g. https://gateway.example
+        llm_auth: ${{ vars.CONTRAST_CI_LLM_AUTH }} # e.g. {"token_url": "https://sts.example/token", "audience": "api://smartfix", "params": {"client_id": "smartfix"}}
+        llm_client_secret: ${{ secrets.CONTRAST_CI_LLM_CLIENT_SECRET }} # optional
     ```
+  * The variable names above match the ones the Contrast GitHub App install reads, so the same organization variables work for both setups.
 
 * **Experimental:** **Google Gemini Pro (e.g., Gemini 2.5 Pro)**. Preliminary testing shows good results.
   * Set `agent_model` to the appropriate model string (e.g., `gemini/gemini-2.5-pro-preview-05-06`).
@@ -295,7 +298,11 @@ The following are key inputs for the SmartFix GitHub Action using SmartFix Codin
 | `enable_anthropic_prompt_caching` | Enable Anthropic prompt caching for supported models (bedrock/claude and anthropic/claude). Set to 'false' if your platform doesn't support prompt caching. | No | `true` |
 | `anthropic_api_key` | Anthropic API key (if using direct Anthropic API). | No |  |
 | `aws_bearer_token_bedrock` | AWS Bedrock API Bearer Token (alternative to IAM credentials). Use with caution - less secure than IAM. | No |  |
-| `aws_region` | AWS Region for Bedrock (required for all Bedrock auth methods: IAM or bearer token). | No |  |
+| `aws_region` | AWS Region for Bedrock (required for IAM and bearer token auth). In gateway mode, the Bedrock region behind the gateway. | No | Gateway mode: `us-east-1` |
+| `llm_gateway_url` | Base URL (`https://`) of your LLM gateway in front of Bedrock. Setting it turns on gateway mode. See [gateway mode](#advanced-bring-your-own-llm-byollm). | No |  |
+| `llm_auth` | Gateway mode token exchange settings as JSON: `token_url`, `audience`, optional `params`. Required with `llm_gateway_url`. | No |  |
+| `llm_client_secret` | Gateway mode client secret, sent with `params.client_id` as HTTP Basic auth. Pass it from a secret. | No |  |
+| `llm_ca_bundle` | Gateway mode: path on the runner to a PEM CA bundle for the token service and gateway only. | No |  |
 | `gemini_api_key` | Gemini API key (if using Gemini). | No |  |
 | `build_command` | Command to build the application (for QA). **Auto-detected** if not provided | No (auto-detected) | Auto-detected |
 | `formatting_command` | Command to format code. **Auto-detected** if not provided | No | Auto-detected |
