@@ -30,6 +30,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  # id-token: write # Required only for Option C (LLM gateway)
 
 jobs:
   run_smartfix:
@@ -49,6 +50,13 @@ jobs:
       # Option B: Use Bedrock API Keys (Simpler but less secure)
       # If using API keys, omit the "Configure AWS Credentials" step above
       # and uncomment the aws_bearer_token_bedrock and aws_region lines below in the action inputs
+
+      # Option C: Use your organization's LLM gateway in front of Bedrock (no AWS credentials on the runner)
+      # SmartFix exchanges the workflow's GitHub OIDC token for a short-lived gateway token.
+      # Omit the "Configure AWS Credentials" step above, uncomment "id-token: write" under permissions,
+      # set use_contrast_llm to 'false', set agent_model to a bedrock/converse/ model,
+      # and uncomment the LLM gateway inputs below with your own values.
+      # See "AWS Bedrock through your own LLM gateway" in docs/smartfix_coding_agent.md.
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -77,8 +85,6 @@ jobs:
           build_command: 'mvn clean test'
           # --- Formatting Command ---
           formatting_command: 'mvn spotless:apply'
-          # --- Max QA Intervention loop attempts ---
-          max_qa_attempts: 6
           # --- GitHub Token ---
           github_token: ${{ secrets.GITHUB_TOKEN }}
           # --- Contrast API Credentials ---
@@ -95,7 +101,12 @@ jobs:
           # anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # --- AWS Bedrock API Key (Alternative to IAM credentials, less secure) ---
           # aws_bearer_token_bedrock: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
-          # aws_region: ${{ vars.AWS_REGION }}
+          # aws_region: ${{ vars.AWS_REGION }} # Options B and C. Option C: optional, the Bedrock region behind the gateway
+          # --- LLM gateway (Option C) ---
+          # llm_gateway_url: 'https://llm-gateway.example.com'
+          # llm_auth: '{"token_url": "https://sts.example.com/token", "audience": "api://smartfix"}'
+          # llm_client_secret: ${{ secrets.LLM_CLIENT_SECRET }} # optional, only if your token service needs one
+          # llm_ca_bundle: '/path/on/runner/ca.pem' # optional, only for a private CA
           # --- Azure Open API Credentials ---
           # azure_api_key: ${{ secrets.AZURE_API_KEY }}
           # azure_api_base: ${{ secrets.AZURE_API_BASE }}

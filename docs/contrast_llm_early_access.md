@@ -154,7 +154,6 @@ jobs:
           max_open_prs: 5
           base_branch: main
           build_command: 'mvn clean test'
-          max_qa_attempts: 6
           vulnerability_severities: '["CRITICAL","HIGH","MEDIUM"]'
           formatting_command: 'mvn spotless:apply'
 
