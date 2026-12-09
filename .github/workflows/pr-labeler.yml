@@ -1,6 +1,8 @@
 name: "Pull Request Labeler"
+# pull_request, not pull_request_target: GitHub blocks pull_request_target on public repos by default.
+# This workflow never checks out or runs PR code, and same-repo PRs get the write token it needs.
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - ready_for_review
@@ -13,6 +15,10 @@ permissions:
 jobs:
   labeler:
     name: Add labels to PR
+    # Fork and Dependabot PRs get a read-only token and no PR_EDITOR_PAT, so labeling would fail.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
     permissions:
       contents: read
       pull-requests: write
@@ -34,10 +40,20 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          TEAM: orgs/Contrast-Security-OSS/teams/platform-developers
         run: |
           set -euo pipefail
-          if gh api "orgs/Contrast-Security-OSS/teams/aiml-developers/memberships/$PR_AUTHOR" --silent 2>/dev/null; then
-            gh pr edit "$PR_NUMBER" --add-label "AIML"
+          # Fails the step if the team is missing or the token can't see it, so a 404 below means "not a member".
+          gh api "$TEAM" --silent
+          if state=$(gh api "$TEAM/memberships/$PR_AUTHOR" --jq .state 2>membership.err); then
+            if [ "$state" = "active" ]; then
+              gh pr edit "$PR_NUMBER" --add-label "AIML"
+            else
+              echo "$PR_AUTHOR has a $state Platform Developers membership; no label applied"
+            fi
+          elif grep -q "HTTP 404" membership.err; then
+            echo "$PR_AUTHOR is not a member of Platform Developers; no label applied"
           else
-            echo "$PR_AUTHOR is not a member of AIML Developers; no label applied"
+            cat membership.err >&2
+            exit 1
           fi
