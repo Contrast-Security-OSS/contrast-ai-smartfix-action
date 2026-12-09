@@ -139,8 +139,15 @@ class TestGatewayConfig(unittest.TestCase):
     def test_gateway_with_contrast_llm_rejected(self):
         self.assertIn('USE_CONTRAST_LLM', self._error(USE_CONTRAST_LLM='true'))
 
-    def test_gateway_non_bedrock_model_rejected(self):
-        self.assertIn('AGENT_MODEL', self._error(AGENT_MODEL='anthropic/claude-sonnet-4-5'))
+    def test_gateway_non_converse_model_rejected(self):
+        for model in ('anthropic/claude-sonnet-4-5',
+                      'bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+                      'bedrock/invoke/us.anthropic.claude-sonnet-4-5-20250929-v1:0'):
+            with self.subTest(model=model):
+                self.assertIn("'bedrock/converse/'", self._error(AGENT_MODEL=model))
+
+    def test_gateway_converse_prefix_case_insensitive(self):
+        self.assertTrue(self._config(AGENT_MODEL='Bedrock/Converse/us.anthropic.claude-sonnet-4-5-20250929-v1:0').is_gateway_mode)
 
     def test_secret_without_client_id_rejected(self):
         auth = {"token_url": "https://sts.example/token", "audience": "api://acme"}
