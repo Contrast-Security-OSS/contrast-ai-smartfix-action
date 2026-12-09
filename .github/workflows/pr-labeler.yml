@@ -15,10 +15,11 @@ permissions:
 jobs:
   labeler:
     name: Add labels to PR
-    # Fork and Dependabot PRs get a read-only token and no PR_EDITOR_PAT, so labeling would fail.
+    # Fork PRs and Dependabot-triggered runs get a read-only token and no PR_EDITOR_PAT, so labeling would fail.
+    # Dependabot applies its own dependencies/github_actions labels.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.user.login != 'dependabot[bot]'
+      github.actor != 'dependabot[bot]'
     permissions:
       contents: read
       pull-requests: write
@@ -36,7 +37,9 @@ jobs:
           sync-labels: true
       - name: Team labeler
         env:
+          # The PAT only reads team membership (needs read:org). The label edit uses the workflow token.
           GH_TOKEN: ${{ secrets.PR_EDITOR_PAT }}
+          LABEL_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -47,7 +50,7 @@ jobs:
           gh api "$TEAM" --silent
           if state=$(gh api "$TEAM/memberships/$PR_AUTHOR" --jq .state 2>membership.err); then
             if [ "$state" = "active" ]; then
-              gh pr edit "$PR_NUMBER" --add-label "AIML"
+              GH_TOKEN="$LABEL_TOKEN" gh pr edit "$PR_NUMBER" --add-label "AIML"
             else
               echo "$PR_AUTHOR has a $state Platform Developers membership; no label applied"
             fi
