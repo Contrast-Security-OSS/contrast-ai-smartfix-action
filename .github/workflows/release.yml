@@ -22,15 +22,29 @@ concurrency:
 jobs:
   release:
     name: Create Release
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: release
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      major: ${{ steps.version.outputs.major }}
 
     steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a5ad31d6a139d249332a2605b85202e8c0b78450 # v2.19.1
+        with:
+          egress-policy: audit
+
+      - name: Require main
+        if: github.ref != 'refs/heads/main'
+        shell: bash
+        run: |
+          echo "::error::Release must be run from main, not ${GITHUB_REF}."
+          exit 1
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,7 +56,8 @@ jobs:
         env:
           RELEASE_TYPE: ${{ inputs.release_type }}
         run: |
-          LATEST=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -1)
+          # Plain vX.Y.Z only: a glob would also match suffixed tags like v1.1.0-rc1.
+          LATEST=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
           LATEST=${LATEST:-v0.0.0}
 
           if [ "$(git rev-list --count "${LATEST}..HEAD" 2>/dev/null || git rev-list --count HEAD)" -eq 0 ]; then
@@ -102,11 +117,42 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: gh release edit "$VERSION" --draft=false --latest
 
-      - name: Move floating major tag
+      - name: Delete the draft if the run failed before publishing
+        if: failure() && steps.version.outputs.version != ''
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
-          MAJOR_TAG: ${{ steps.version.outputs.major }}
+        run: |
+          # Only ever a draft: a published immutable release must not be deleted here.
+          if [ "$(gh release view "$VERSION" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then
+            gh release delete "$VERSION" --yes
+            echo "Deleted draft $VERSION so the run can be retried."
+          fi
+
+  move-major-tag:
+    # Separate job so "Re-run failed jobs" retries only the tag move if it fails after publish.
+    name: Move floating major tag
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a5ad31d6a139d249332a2605b85202e8c0b78450 # v2.19.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Move tag
+        shell: bash
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          MAJOR_TAG: ${{ needs.release.outputs.major }}
         run: |
           git fetch --tags --force origin
           git tag -f "$MAJOR_TAG" "$VERSION"
