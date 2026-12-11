@@ -1,0 +1,195 @@
+name: Release
+
+# Cuts a release from main: draft release with generated notes, SBOM attached while it is
+# still a draft (immutable releases refuse assets after publish), publish, move the major tag.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: 'Release type (patch = bug fixes, minor = new features, major = breaking changes)'
+        required: true
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      major: ${{ steps.version.outputs.major }}
+
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a5ad31d6a139d249332a2605b85202e8c0b78450 # v2.19.1
+        with:
+          egress-policy: audit
+
+      - name: Require main
+        if: github.ref != 'refs/heads/main'
+        shell: bash
+        run: |
+          echo "::error::Release must be run from main, not ${GITHUB_REF}."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Calculate next version
+        id: version
+        shell: bash
+        env:
+          RELEASE_TYPE: ${{ inputs.release_type }}
+        run: |
+          # Plain vX.Y.Z only: a glob would also match suffixed tags like v1.1.0-rc1.
+          LATEST=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+          LATEST=${LATEST:-v0.0.0}
+
+          if [ "$(git rev-list --count "${LATEST}..HEAD" 2>/dev/null || git rev-list --count HEAD)" -eq 0 ]; then
+            echo "::error::No new commits on main since ${LATEST}. Nothing to release."
+            exit 1
+          fi
+
+          IFS='.' read -r MAJOR MINOR PATCH <<< "${LATEST#v}"
+          case "$RELEASE_TYPE" in
+            major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+            minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
+            patch) PATCH=$((PATCH + 1)) ;;
+          esac
+
+          echo "version=v${MAJOR}.${MINOR}.${PATCH}" >> "$GITHUB_OUTPUT"
+          echo "major=v${MAJOR}" >> "$GITHUB_OUTPUT"
+          echo "Next version: v${MAJOR}.${MINOR}.${PATCH} (after ${LATEST}, floating tag v${MAJOR})"
+
+      - name: Refuse if a release or draft already exists for this version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Drafts have no git tag and GitHub allows several with the same name, so check the API, which lists drafts.
+          COUNT=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate \
+            --jq "[.[] | select(.tag_name == \"${VERSION}\")] | length" | awk '{s += $1} END {print s + 0}')
+          if [ "$COUNT" -ne 0 ]; then
+            echo "::error::A release or draft for ${VERSION} already exists. Delete it or publish it by hand, then re-run."
+            exit 1
+          fi
+
+      - name: Create draft release
+        id: create
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$VERSION" \
+            --draft \
+            --target "$GITHUB_SHA" \
+            --title "SmartFix $VERSION" \
+            --generate-notes
+
+      - name: Install syft
+        shell: bash
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/anchore/syft/3e2bc6ed095f7ec1a415fb38cfe1c319e95dfed6/install.sh | sh -s -- -b /usr/local/bin v1.48.0
+
+      - name: Generate SBOM
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # syft reads requirements*.txt, so expose the lock file under that name for transitive deps.
+          cp src/requirements.lock requirements-transitive.txt
+          syft dir:. \
+            --source-name contrast-ai-smartfix-action \
+            --source-version "$VERSION" \
+            -o cyclonedx-json=sbom.cdx.json
+          rm -f requirements-transitive.txt
+          if ! jq -e '(.components // []) | length > 0' sbom.cdx.json > /dev/null; then
+            echo "::error::SBOM has no components."
+            exit 1
+          fi
+
+      - name: Keep SBOM as a workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom-${{ steps.version.outputs.version }}
+          path: sbom.cdx.json
+
+      - name: Attach SBOM to draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: gh release upload "$VERSION" sbom.cdx.json
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: gh release edit "$VERSION" --draft=false --latest
+
+      - name: Delete this run's draft if the run failed or was cancelled before publishing
+        if: (failure() || cancelled()) && steps.create.outcome == 'success'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # The pre-create check guarantees this run's draft is the only release with this tag name.
+          # Only drafts are deleted: a published immutable release must never be removed here.
+          for ID in $(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate \
+              --jq ".[] | select(.tag_name == \"${VERSION}\" and .draft) | .id"); do
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${ID}"
+            echo "Deleted draft ${VERSION} (release ${ID}) so the run can be retried."
+          done
+
+  move-major-tag:
+    # Separate job so "Re-run failed jobs" retries only the tag move if it fails after publish.
+    name: Move floating major tag
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a5ad31d6a139d249332a2605b85202e8c0b78450 # v2.19.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Move tag
+        shell: bash
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          MAJOR_TAG: ${{ needs.release.outputs.major }}
+        run: |
+          git fetch --tags --force origin
+          # A re-run of an old run's job must never move the tag back to an older release.
+          NEWEST=$(git tag -l "${MAJOR_TAG}.*" | grep -E "^${MAJOR_TAG}\.[0-9]+\.[0-9]+$" | sort -V | tail -1 || true)
+          if [ "$NEWEST" != "$VERSION" ]; then
+            echo "::warning::${VERSION} is not the newest ${MAJOR_TAG} release (${NEWEST}). Leaving ${MAJOR_TAG} alone."
+            exit 0
+          fi
+          git tag -f "$MAJOR_TAG" "$VERSION"
+          git push --force origin "refs/tags/${MAJOR_TAG}"
+          echo "${MAJOR_TAG} -> $(git rev-parse --short "${MAJOR_TAG}^{commit}")"
