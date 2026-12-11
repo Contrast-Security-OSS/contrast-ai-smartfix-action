@@ -22,9 +22,15 @@ import re
 import sys
 import json
 from pathlib import Path
-from typing import Optional, Any, Dict, List
+from urllib.parse import urlparse
+from typing import TYPE_CHECKING, Optional, Any, Dict, List
 
 from src.smartfix.config.command_validator import validate_command, CommandValidationError
+if TYPE_CHECKING:
+    from src.smartfix.extensions.gateway_token_provider import GatewayTokenProvider
+
+DEFAULT_GATEWAY_REGION = "us-east-1"
+_REGION_PATTERN = r'^[a-z][a-z0-9-]*[a-z0-9]$'
 
 
 def _log_config_message(message: str, is_error: bool = False, is_warning: bool = False) -> None:
@@ -212,6 +218,15 @@ class Config:
                 and self.USE_CONTRAST_LLM
                 and self._get_env_var("AGENT_MODEL", required=False) is None):
             self.AGENT_MODEL = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+
+        # --- LLM Gateway (customer gateway with OIDC token exchange) ---
+        self.LLM_GATEWAY_URL: Optional[str] = None
+        self.LLM_GATEWAY_REGION: str = DEFAULT_GATEWAY_REGION
+        self.LLM_GATEWAY_CA_BUNDLE: Optional[str] = None
+        self.gateway_token_provider: Optional["GatewayTokenProvider"] = None
+        gateway_url = (self._get_env_var("CONTRAST_CI_LLM_GATEWAY_URL", required=False) or "").strip()
+        if gateway_url and self.RUN_TASK == "generate_fix":
+            self._configure_gateway(gateway_url)
 
         # Validate AWS Bedrock configuration if applicable
         self._validate_aws_bedrock_config()
@@ -497,6 +512,69 @@ class Config:
             _log_config_message(f"Error parsing vulnerability_severities JSON: {json_str}. Using default.", is_error=True)
             return default_severities
 
+    @property
+    def is_gateway_mode(self) -> bool:
+        return self.gateway_token_provider is not None
+
+    def _configure_gateway(self, gateway_url: str) -> None:  # noqa: C901
+        """Validate CONTRAST_CI_LLM_* and build the token provider. Errors never echo the values."""
+        if self.USE_CONTRAST_LLM:
+            raise ConfigurationError("Error: CONTRAST_CI_LLM_GATEWAY_URL requires USE_CONTRAST_LLM=false.")
+        # Converse is the only Bedrock API gateway mode supports; plain bedrock/ lets LiteLLM choose the API per model.
+        # Case-sensitive on purpose: LiteLLM routes bedrock/Converse/... to InvokeModel.
+        if not (self.AGENT_MODEL or "").startswith("bedrock/converse/"):
+            raise ConfigurationError(
+                "Error: CONTRAST_CI_LLM_GATEWAY_URL requires an AGENT_MODEL starting with 'bedrock/converse/' "
+                "(for example bedrock/converse/us.anthropic.claude-sonnet-4-5-20250929-v1:0)."
+            )
+        if not gateway_url.startswith("https://"):
+            raise ConfigurationError("Error: CONTRAST_CI_LLM_GATEWAY_URL must be an https:// URL.")
+
+        auth_error = "Error: CONTRAST_CI_LLM_AUTH "
+        raw_auth = self._get_env_var("CONTRAST_CI_LLM_AUTH", required=False)
+        if not raw_auth:
+            raise ConfigurationError(auth_error + "is required when CONTRAST_CI_LLM_GATEWAY_URL is set.")
+        try:
+            auth = json.loads(raw_auth)
+        except json.JSONDecodeError:
+            raise ConfigurationError(auth_error + "is not valid JSON.") from None
+        if not isinstance(auth, dict):
+            raise ConfigurationError(auth_error + "must be a JSON object.")
+        for key in ("token_url", "audience"):
+            if not isinstance(auth.get(key), str) or not auth[key].strip():
+                raise ConfigurationError(auth_error + f"is missing '{key}'.")
+            auth[key] = auth[key].strip()  # pasted values often carry stray whitespace
+        if not auth["token_url"].startswith("https://"):
+            raise ConfigurationError(auth_error + "'token_url' must be an https:// URL.")
+        params = auth.get("params")
+        if params is None:
+            params = {}
+        if not isinstance(params, dict) or not all(isinstance(v, str) for v in params.values()):
+            raise ConfigurationError(auth_error + "'params' must be an object of string values.")
+
+        client_secret = (self._get_env_var("CONTRAST_CI_LLM_CLIENT_SECRET", required=False) or "").strip() or None
+        if client_secret and not params.get("client_id"):
+            raise ConfigurationError("Error: CONTRAST_CI_LLM_CLIENT_SECRET requires 'params.client_id' in CONTRAST_CI_LLM_AUTH.")
+
+        ca_bundle = (self._get_env_var("CONTRAST_CI_LLM_CA_BUNDLE", required=False) or "").strip() or None
+        if ca_bundle and not os.path.isfile(ca_bundle):
+            raise ConfigurationError(f"Error: CONTRAST_CI_LLM_CA_BUNDLE file not found: {ca_bundle}")
+
+        region = (self.env.get("AWS_REGION_NAME") or "").strip() or DEFAULT_GATEWAY_REGION
+        if not re.match(_REGION_PATTERN, region):
+            raise ConfigurationError(f"Error: Invalid AWS_REGION_NAME format: '{region}'")
+
+        self.LLM_GATEWAY_URL = gateway_url
+        self.LLM_GATEWAY_REGION = region
+        self.LLM_GATEWAY_CA_BUNDLE = ca_bundle
+        # Imported here: the extensions package imports src.config, so a top-level import is circular.
+        from src.smartfix.extensions.gateway_token_provider import GatewayTokenProvider
+
+        self.gateway_token_provider = GatewayTokenProvider(
+            token_url=auth["token_url"], audience=auth["audience"], params=params,
+            client_secret=client_secret, ca_bundle=ca_bundle,
+        )
+
     def _validate_aws_bedrock_config(self) -> None:
         """Validate AWS Bedrock configuration when using Bedrock models.
 
@@ -505,8 +583,8 @@ class Config:
         'UnicodeError: encoding with 'idna' codec failed (UnicodeError: label empty or too long)'
         which is very difficult to debug.
         """
-        # Only validate for generate_fix task
-        if self.RUN_TASK != "generate_fix":
+        # Only validate for generate_fix task; gateway mode has no AWS credentials on the runner
+        if self.RUN_TASK != "generate_fix" or self.is_gateway_mode:
             return
 
         model_lower = self.AGENT_MODEL.lower() if self.AGENT_MODEL else ""
@@ -546,7 +624,7 @@ class Config:
 
         # Validate region format - just catch obvious mistakes like quotes or special chars
         # Allow only lowercase letters, numbers, and hyphens (flexible for future regions)
-        if not re.match(r'^[a-z][a-z0-9-]*[a-z0-9]$', aws_region):
+        if not re.match(_REGION_PATTERN, aws_region):
             raise ConfigurationError(
                 f"Error: Invalid aws_region format: '{aws_region}'\n"
                 "Region should contain only lowercase letters, numbers, and hyphens.\n"
@@ -581,6 +659,8 @@ class Config:
         _log_config_message(f"Run Task: {self.RUN_TASK}")
         if not self.USE_CONTRAST_LLM:
             _log_config_message(f"Agent Model: {self.AGENT_MODEL}")
+        if self.is_gateway_mode:
+            _log_config_message(f"LLM Gateway host: {urlparse(self.LLM_GATEWAY_URL).hostname} (region {self.LLM_GATEWAY_REGION})")
         _log_config_message(f"Coding Agent: {self.CODING_AGENT}")
         _log_config_message(f"Skip Writing Security Test: {self.SKIP_WRITING_SECURITY_TEST}")
         _log_config_message(f"Use SmartFix Instructions: {self.USE_SMARTFIX_INSTRUCTIONS}")
