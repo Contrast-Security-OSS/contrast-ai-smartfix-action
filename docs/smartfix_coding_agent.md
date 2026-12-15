@@ -168,7 +168,7 @@ If you set `use_contrast_llm: 'false'`, you can provide your own LLM credentials
   * Timeouts, connection errors and 5xx responses from the GitHub OIDC request or the token service are retried once straight away, then again with the same backoff and retry count as LLM calls. A 4xx response, or a response without `access_token`, stops the run with a message naming the failed step.
   * Gateway mode supports two Bedrock APIs, and `agent_model` names the one your gateway serves:
     * Converse, with an `agent_model` that starts with `bedrock/converse/`. The gateway must serve `/model/<model id>/converse` and `/model/<model id>/converse-stream`.
-    * InvokeModel, with an `agent_model` that starts with `bedrock/invoke/` (Anthropic Claude models). The gateway must serve `/model/<model id>/invoke` and `/model/<model id>/invoke-with-response-stream`, and pass the streamed responses through unchanged.
+    * InvokeModel, with an `agent_model` that starts with `bedrock/invoke/` (tested with Anthropic Claude models). The gateway must serve `/model/<model id>/invoke` and `/model/<model id>/invoke-with-response-stream`, and pass the streamed responses through unchanged.
   * OpenAI-compatible gateways are not supported.
   * Set `use_contrast_llm: 'false'` and an `agent_model` with one of those prefixes (e.g. `bedrock/converse/us.anthropic.claude-sonnet-4-5-20250929-v1:0`), in lowercase. `agent_model` is required in gateway mode, because the default model does not name an API. SmartFix stops at startup with any other model.
   * Inputs:
