@@ -139,14 +139,20 @@ class TestGatewayConfig(unittest.TestCase):
     def test_gateway_with_contrast_llm_rejected(self):
         self.assertIn('USE_CONTRAST_LLM', self._error(USE_CONTRAST_LLM='true'))
 
-    def test_gateway_non_converse_model_rejected(self):
+    def test_gateway_invoke_model_accepted(self):
+        config = self._config(AGENT_MODEL='bedrock/invoke/us.anthropic.claude-sonnet-4-5-20250929-v1:0')
+        self.assertTrue(config.is_gateway_mode)
+
+    def test_gateway_model_without_explicit_api_rejected(self):
         for model in ('anthropic/claude-sonnet-4-5',
                       'bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0',
-                      'bedrock/invoke/us.anthropic.claude-sonnet-4-5-20250929-v1:0',
                       'Bedrock/Converse/us.anthropic.claude-sonnet-4-5-20250929-v1:0',
-                      'bedrock/Converse/us.anthropic.claude-sonnet-4-5-20250929-v1:0'):
+                      'bedrock/Converse/us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+                      'bedrock/Invoke/us.anthropic.claude-sonnet-4-5-20250929-v1:0'):
             with self.subTest(model=model):
-                self.assertIn("'bedrock/converse/'", self._error(AGENT_MODEL=model))
+                error = self._error(AGENT_MODEL=model)
+                self.assertIn("'bedrock/converse/'", error)
+                self.assertIn("'bedrock/invoke/'", error)
 
     def test_secret_without_client_id_rejected(self):
         auth = {"token_url": "https://sts.example/token", "audience": "api://acme"}

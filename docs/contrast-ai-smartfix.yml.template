@@ -54,7 +54,7 @@ jobs:
       # Option C: Use your organization's LLM gateway in front of Bedrock (no AWS credentials on the runner)
       # SmartFix exchanges the workflow's GitHub OIDC token for a short-lived gateway token.
       # Omit the "Configure AWS Credentials" step above, uncomment "id-token: write" under permissions,
-      # set use_contrast_llm to 'false', set agent_model to a bedrock/converse/ model,
+      # set use_contrast_llm to 'false', set agent_model to a bedrock/converse/ or bedrock/invoke/ model,
       # and uncomment the LLM gateway inputs below with your own values.
       # See "AWS Bedrock through your own LLM gateway" in docs/smartfix_coding_agent.md.
 
