@@ -32,9 +32,17 @@ from src.github.constants import (
     GITHUB_MAX_PR_BODY_SIZE,
     GITHUB_MAX_ISSUE_BODY_SIZE,
     GITHUB_PR_LIST_LIMIT,
-    GITHUB_WORKFLOW_RUN_LIMIT,
     SMARTFIX_LABEL_PREFIXES,
 )
+
+
+# Matches GitHub closing keywords followed by an issue reference, e.g. "Fixes #17" or "closes owner/repo#17"
+_CLOSING_REFERENCE = re.compile(r'\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+(?:[\w.-]+/[\w.-]+)?#(\d+)', re.IGNORECASE)
+
+
+def _closing_issue_numbers(body: Optional[str]) -> List[int]:
+    """Returns the issue numbers a PR body references with a closing keyword, in order."""
+    return [int(n) for n in _CLOSING_REFERENCE.findall(body or "")]
 
 
 def _label_name(label) -> str:
@@ -105,8 +113,6 @@ class GitHubOperations(ScmOperations):
         """Initialize GitHub operations handler."""
         self.config = get_config()
         self.git_ops = GitOperations()
-        # Cache for issue timestamps to reduce API calls during polling
-        self._issue_timestamp_cache: dict[int, str] = {}
 
     def get_gh_env(self) -> dict[str, str]:
         """
@@ -910,83 +916,94 @@ class GitHubOperations(ScmOperations):
             log(f"Error searching for GitHub issue with label: {e}", is_error=True)
             return None
 
-    def find_open_pr_for_issue(self, issue_number: int, issue_title: str) -> dict:
+    def find_copilot_pr_for_issue(self, issue_number: int) -> Optional[PRInfo]:
         """
-        Finds an open pull request associated with the given issue number.
-        Specifically looks for PRs with branch names matching the pattern 'copilot/fix-{issue_number}'
-        or 'claude/issue-{issue_number}-'.
+        Finds the open pull request Copilot created for the given issue.
+
+        Copilot names its branches and titles its PRs after the issue title, not the issue number, and
+        both have changed over time. The one stable signal is the closing reference ("Fixes #N") in the
+        PR body, so match on that for any open PR from a copilot/ branch.
 
         Args:
             issue_number: The issue number to find a PR for
 
         Returns:
-            dict: A dictionary with PR information (number, url, title) if found, None otherwise
+            PRInfo: number, url, title, headRefName, baseRefName and state of the PR, or None if not found
         """
-        debug_log(f"Searching for open PR related to issue #{issue_number}")
-        gh_env = self.get_gh_env()
-
-        # Use search patterns that match PRs with branch names for both Copilot and Claude Code
-        # First try to find PRs with Copilot branch pattern
-        search_pattern = f"head:copilot/fix-{issue_number}"
-
+        debug_log(f"Searching for open Copilot PR linked to issue #{issue_number}")
         pr_list_command = [
             "gh", "pr", "list",
             "--repo", self.config.GITHUB_REPOSITORY,
             "--state", "open",
-            "--search", search_pattern,
-            "--limit", "1",  # Limit to 1 result as we only need the first match
+            "--limit", str(GITHUB_PR_LIST_LIMIT),
+            "--json", "number,url,title,headRefName,baseRefName,state,body"
+        ]
+
+        try:
+            pr_list_output = run_command(pr_list_command, env=self.get_gh_env(), check=False)
+            if not pr_list_output:
+                return None
+
+            for pr in json.loads(pr_list_output):
+                if not (pr.get("headRefName") or "").startswith("copilot/"):
+                    continue
+                if issue_number in _closing_issue_numbers(pr.get("body")):
+                    pr.pop("body", None)
+                    log(f"Found open Copilot PR #{pr.get('number')} for issue #{issue_number}: {pr.get('title')}")
+                    return pr
+
+            debug_log(f"No open Copilot PR references issue #{issue_number}")
+            return None
+        except json.JSONDecodeError:
+            log(f"Could not parse JSON output from gh pr list: {pr_list_output}", is_error=True)
+            return None
+        except Exception as e:
+            log(f"Error searching for Copilot PR for issue #{issue_number}: {e}", is_error=True)
+            return None
+
+    def find_open_pr_for_issue(self, issue_number: int, issue_title: str) -> Optional[PRInfo]:
+        """
+        Finds an open pull request associated with the given issue number.
+        Copilot PRs are found through the issue link in the PR body, Claude PRs through the
+        branch pattern 'claude/issue-{issue_number}-'.
+
+        Args:
+            issue_number: The issue number to find a PR for
+            issue_title: The issue title (unused, kept for the SCM interface)
+
+        Returns:
+            dict: A dictionary with PR information (number, url, title) if found, None otherwise
+        """
+        debug_log(f"Searching for open PR related to issue #{issue_number}")
+
+        copilot_pr = self.find_copilot_pr_for_issue(issue_number)
+        if copilot_pr:
+            return copilot_pr
+
+        claude_pr_list_command = [
+            "gh", "pr", "list",
+            "--repo", self.config.GITHUB_REPOSITORY,
+            "--state", "open",
+            "--search", f"head:claude/issue-{issue_number}-",
+            "--limit", "1",
             "--json", "number,url,title,headRefName,baseRefName,state"
         ]
 
         try:
-            pr_list_output = run_command(pr_list_command, env=gh_env, check=False)
+            pr_list_output = run_command(claude_pr_list_command, env=self.get_gh_env(), check=False)
 
             if not pr_list_output or pr_list_output.strip() == "[]":
-                # Try again with claude branch pattern
-                claude_search_pattern = f"head:claude/issue-{issue_number}-"
-                claude_pr_list_command = [
-                    "gh", "pr", "list",
-                    "--repo", self.config.GITHUB_REPOSITORY,
-                    "--state", "open",
-                    "--search", claude_search_pattern,
-                    "--limit", "1",
-                    "--json", "number,url,title,headRefName,baseRefName,state"
-                ]
-
-                pr_list_output = run_command(claude_pr_list_command, env=gh_env, check=False)
-
-                if not pr_list_output or pr_list_output.strip() == "[]":
-                    escaped_issue_title = issue_title.replace('"', '\\"')
-                    copilot_issue_title_search_pattern = f"in:title \"[WIP] {escaped_issue_title}\""
-                    copilot_issue_title_list_command = [
-                        "gh", "pr", "list",
-                        "--repo", self.config.GITHUB_REPOSITORY,
-                        "--state", "open",
-                        "--search", copilot_issue_title_search_pattern,
-                        "--limit", "1",
-                        "--json", "number,url,title,headRefName,baseRefName,state"
-                    ]
-
-                    pr_list_output = run_command(copilot_issue_title_list_command, env=gh_env, check=False)
-
-                    if not pr_list_output or pr_list_output.strip() == "[]":
-                        debug_log(f"No open PRs found for issue #{issue_number} with either Copilot or Claude branch pattern")
-                        return None
+                debug_log(f"No open PRs found for issue #{issue_number} with either Copilot or Claude pattern")
+                return None
 
             prs_data = json.loads(pr_list_output)
-
             if not prs_data:
                 debug_log(f"No open PRs found for issue #{issue_number}")
                 return None
 
-            # Get the first matching PR
             pr_info = prs_data[0]
-            pr_number = pr_info.get("number")
-            pr_url = pr_info.get("url")
-            pr_title = pr_info.get("title")
-
-            if pr_number and pr_url:
-                log(f"Found open PR #{pr_number} for issue #{issue_number}: {pr_title}")
+            if pr_info.get("number") and pr_info.get("url"):
+                log(f"Found open PR #{pr_info['number']} for issue #{issue_number}: {pr_info.get('title')}")
                 return pr_info
 
             return None
@@ -1426,119 +1443,6 @@ class GitHubOperations(ScmOperations):
             log(f"Error getting in-progress Claude workflow run ID: {e}", is_error=True)
             return None
 
-    def get_copilot_workflow_metadata(self, issue_number: int) -> tuple[Optional[int], Optional[str]]:
-        """
-        Find the most recent Copilot workflow run metadata for the given issue.
-
-        Filters workflows by creation timestamp compared to the issue's last update time
-        (which typically captures the @copilot assignment event). This ensures we only
-        return workflows triggered after the issue was assigned to Copilot, preventing
-        matching workflows from unrelated issues when processing multiple issues concurrently.
-
-        Args:
-            issue_number: The GitHub issue number to find workflow metadata for
-
-        Returns:
-            tuple: (run_id, head_branch) where:
-                - run_id: The workflow run ID (databaseId) if found, or None
-                - head_branch: The branch name from headBranch field if present, or None
-        """
-        debug_log(f"Getting Copilot workflow metadata for issue #{issue_number}")
-
-        gh_env = self.get_gh_env()
-
-        # Check cache first to reduce API calls during polling
-        if issue_number in self._issue_timestamp_cache:
-            issue_updated_at = self._issue_timestamp_cache[issue_number]
-            debug_log(f"Using cached timestamp for issue #{issue_number}: {issue_updated_at}")
-        else:
-            # First, get the issue update timestamp (captures @copilot assignment)
-            issue_command = [
-                "gh", "issue", "view",
-                str(issue_number),
-                "--repo", self.config.GITHUB_REPOSITORY,
-                "--json", "updatedAt"
-            ]
-
-            try:
-                issue_output = run_command(issue_command, env=gh_env, check=True)
-                issue_data = json.loads(issue_output)
-                issue_updated_at = issue_data.get("updatedAt")
-
-                if not issue_updated_at:
-                    log(f"Could not get update timestamp for issue #{issue_number}", is_error=True)
-                    return None, None
-
-                # Cache the timestamp for future calls
-                self._issue_timestamp_cache[issue_number] = issue_updated_at
-                debug_log(f"Issue #{issue_number} was last updated at {issue_updated_at} (cached)")
-
-            except Exception as e:
-                log(f"Error getting issue #{issue_number} creation time: {e}", is_error=True)
-                return None, None
-
-        # Now get workflow runs
-        workflow_command = [
-            "gh", "run", "list",
-            "--repo", self.config.GITHUB_REPOSITORY,
-            "--workflow", "Copilot coding agent",
-            "--limit", str(GITHUB_WORKFLOW_RUN_LIMIT),
-            "--json", "databaseId,status,event,createdAt,conclusion,headBranch"
-        ]
-
-        try:
-            run_output = run_command(workflow_command, env=gh_env, check=True)
-
-            if not run_output or run_output.strip() == "[]":
-                debug_log(f"No Copilot workflow runs found for issue #{issue_number}")
-                return None, None
-
-            runs_data = json.loads(run_output)
-
-            if not runs_data:
-                debug_log(f"No Copilot workflow runs in JSON response for issue #{issue_number}")
-                return None, None
-
-            # Filter workflows to only those created after the issue was last updated
-            # (The update typically captures the @copilot assignment event)
-            # Workflows are sorted by createdAt descending, so we take the first match
-            for run_data in runs_data:
-                workflow_created_at = run_data.get("createdAt")
-
-                if not workflow_created_at:
-                    continue
-
-                # Compare timestamps (ISO 8601 format allows string comparison)
-                if workflow_created_at >= issue_updated_at:
-                    workflow_run_id = run_data.get("databaseId")
-                    head_branch = run_data.get("headBranch")
-                    status = run_data.get("status")
-                    conclusion = run_data.get("conclusion")
-
-                    debug_log(
-                        f"Found Copilot workflow run - ID: {workflow_run_id}, "
-                        f"Branch: {head_branch}, Status: {status}, "
-                        f"CreatedAt: {workflow_created_at}, Conclusion: {conclusion}"
-                    )
-
-                    if workflow_run_id is not None:
-                        workflow_run_id = int(workflow_run_id)
-
-                    return workflow_run_id, head_branch
-
-            debug_log(
-                f"No Copilot workflow runs found created after issue #{issue_number} "
-                f"(issue last updated at {issue_updated_at})"
-            )
-            return None, None
-
-        except json.JSONDecodeError as e:
-            log(f"Could not parse JSON output from gh run list: {e}", is_error=True)
-            return None, None
-        except Exception as e:
-            log(f"Error getting Copilot workflow run ID for issue #{issue_number}: {e}", is_error=True)
-            return None, None
-
     def extract_issue_number_from_branch(self, branch_name: str) -> Optional[int]:
         """
         Extracts the GitHub issue number from a branch name with format 'copilot/fix-<issue_number>'
@@ -1573,6 +1477,20 @@ class GitHubOperations(ScmOperations):
                 pass
 
         return None
+
+    def extract_issue_number_from_pr_body(self, body: Optional[str]) -> Optional[int]:
+        """
+        Extracts the issue number from a closing reference ("Fixes #N") in a PR body.
+        Copilot's current branch names no longer carry the issue number, but its PR body does.
+
+        Args:
+            body: The pull request body
+
+        Returns:
+            Optional[int]: The first referenced issue number, or None if there is none
+        """
+        numbers = _closing_issue_numbers(body)
+        return numbers[0] if numbers else None
 
     def get_latest_branch_by_pattern(self, pattern: str) -> Optional[str]:
         """

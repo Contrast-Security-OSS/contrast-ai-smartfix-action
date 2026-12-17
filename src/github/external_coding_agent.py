@@ -322,8 +322,8 @@ Please review this security vulnerability and implement appropriate fixes to add
                     time.sleep(25)
                 pr_info = self._process_claude_workflow_run(issue_number, remediation_id)
             else:
-                # GitHub Copilot agent - watch workflow for actual branch name
-                pr_info = self._process_copilot_workflow_run(issue_number, github_ops)
+                # GitHub Copilot agent - find the PR it linked to the issue
+                pr_info = self._process_copilot_pr(issue_number, github_ops)
 
             if pr_info:
                 pr_number = pr_info.get("number")
@@ -485,67 +485,34 @@ Please review this security vulnerability and implement appropriate fixes to add
             self._update_telemetry_and_exit_claude_agent_failure(msg, remediation_id, issue_number)
             return None
 
-    def _process_copilot_workflow_run(
-        self,
-        issue_number: int,
-        github_ops: GitHubOperations
-    ) -> Optional[dict]:
+    def _process_copilot_pr(self, issue_number: int, github_ops: GitHubOperations) -> Optional[dict]:
         """
-        Watch Copilot workflow completion and find PR using actual branch name from workflow metadata.
+        Look for the PR Copilot created for the issue.
 
-        Unlike Claude Code which requires creating the PR, Copilot creates its own PR during the
-        workflow. This method watches for workflow completion, extracts the headBranch from workflow
-        run metadata, and finds the PR that Copilot created.
+        Copilot opens its own draft PR early in its run and links it to the issue with a closing
+        reference in the PR body. The PR is found through that link rather than through Copilot's
+        workflow run or branch name, neither of which is stable.
 
         Args:
             issue_number: The GitHub issue number
-            github_ops: Shared GitHubOperations instance (reused across polling attempts to preserve cache)
+            github_ops: Shared GitHubOperations instance (reused across polling attempts)
 
         Returns:
             Optional[dict]: PR info dict with keys: number, url, title, headRefName, baseRefName, state
-                           Returns None if workflow not found, failed, or PR not found
+                           Returns None if the PR has not been created yet
         """
         try:
-
-            # Get Copilot workflow metadata (run ID and branch)
-            run_id, head_branch = github_ops.get_copilot_workflow_metadata(issue_number)
-
-            if not run_id:
-                debug_log(f"No Copilot workflow found for issue #{issue_number}, checking again...")
-                return None
-
-            if not head_branch:
-                log(f"Copilot workflow {run_id} has no headBranch metadata for issue #{issue_number}", is_error=True)
-                return None
-
-            log(f"Found Copilot workflow {run_id} on branch '{head_branch}' for issue #{issue_number}")
-
-            # Watch workflow completion using github_ops method
-            workflow_success = github_ops.watch_github_action_run(run_id)
-
-            if not workflow_success:
-                log(
-                    f"Copilot workflow {run_id} did not complete successfully for issue #{issue_number}.",
-                    is_error=True
-                )
-                return None
-
-            log(f"Copilot workflow {run_id} completed successfully")
-
-            # Find PR using actual branch name from workflow metadata
-            pr_info = github_ops.find_pr_by_branch(head_branch)
+            pr_info = github_ops.find_copilot_pr_for_issue(issue_number)
 
             if not pr_info:
-                log(f"No PR found for Copilot branch '{head_branch}' (issue #{issue_number})", is_error=True)
+                debug_log(f"No Copilot PR found for issue #{issue_number}, checking again...")
                 return None
 
-            pr_number = pr_info.get("number")
-            log(f"Successfully found Copilot PR #{pr_number} for issue #{issue_number} via workflow metadata")
-
+            log(f"Found Copilot PR #{pr_info.get('number')} on branch '{pr_info.get('headRefName')}' for issue #{issue_number}")
             return pr_info
 
         except Exception as e:
-            log(f"Error processing Copilot workflow run for issue #{issue_number}: {e}", is_error=True)
+            log(f"Error looking for Copilot PR for issue #{issue_number}: {e}", is_error=True)
             return None
 
     def _process_claude_comment_body(self, comment_body: str, remediation_id: str, issue_number: int) -> dict:  # noqa: C901

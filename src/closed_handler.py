@@ -72,14 +72,15 @@ def _extract_remediation_info(pull_request: dict) -> tuple:
     # Determine coding agent from branch prefix (independent of remediation ID extraction)
     if branch_name.startswith("claude/issue-"):
         coding_agent = "EXTERNAL-CLAUDE_CODE"
-    elif branch_name.startswith("copilot/fix"):
+    elif branch_name.startswith("copilot/"):
         coding_agent = "EXTERNAL-GITHUB_COPILOT"
     else:
         coding_agent = "INTERNAL-SMARTFIX"
 
     if coding_agent in ("EXTERNAL-CLAUDE_CODE", "EXTERNAL-GITHUB_COPILOT"):
         github_ops = GitHubOperations()
-        issue_number = github_ops.extract_issue_number_from_branch(branch_name)
+        issue_number = (github_ops.extract_issue_number_from_branch(branch_name)
+                        or github_ops.extract_issue_number_from_pr_body(pull_request.get("body")))
         if issue_number:
             telemetry_handler.update_telemetry("additionalAttributes.externalIssueNumber", issue_number)
             debug_log(f"Extracted external issue number from branch name: {issue_number}")
@@ -169,8 +170,9 @@ def _cleanup_smartfix_labels(pull_request: dict, labels: list) -> None:
         github_ops.remove_labels_from_pr(pr_number, smartfix_labels)
 
         branch_name = pull_request.get("head", {}).get("ref") or ""
-        if branch_name.startswith(("claude/issue-", "copilot/fix")):
-            issue_number = github_ops.extract_issue_number_from_branch(branch_name)
+        if branch_name.startswith(("claude/issue-", "copilot/")):
+            issue_number = (github_ops.extract_issue_number_from_branch(branch_name)
+                            or github_ops.extract_issue_number_from_pr_body(pull_request.get("body")))
             if issue_number:
                 github_ops.remove_labels_from_issue(issue_number, smartfix_labels)
     except Exception as e:
