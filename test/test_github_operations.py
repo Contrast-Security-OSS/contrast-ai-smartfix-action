@@ -503,6 +503,44 @@ class TestGitHubOperations(unittest.TestCase):
                 result = self.github_ops.extract_issue_number_from_branch(branch_name)
                 self.assertEqual(result, expected)
 
+    @patch('src.github.github_operations.run_command')
+    def test_is_copilot_work_finished_follows_the_latest_work_event(self, mock_run_command):
+        cases = [
+            ("copilot_work_started\ncopilot_work_finished\n", True),
+            ("copilot_work_started\n", False),
+            ("copilot_work_started\ncopilot_work_finished\ncopilot_work_started\n", False),  # re-run in progress
+            ("copilot_work_started\ncopilot_work_finished\ncopilot_work_started\ncopilot_work_finished\n", True),
+            ("", False),
+            (None, False),
+        ]
+        for output, expected in cases:
+            with self.subTest(output=output):
+                mock_run_command.return_value = output
+                self.assertEqual(self.github_ops.is_copilot_work_finished(18), expected)
+
+        command = mock_run_command.call_args[0][0]
+        self.assertIn("--paginate", command)
+        self.assertIn("repos/test-owner/test-repo/issues/18/timeline", command)
+
+    @patch('src.github.github_operations.run_command', side_effect=Exception("gh failed"))
+    def test_is_copilot_work_finished_is_false_on_error(self, mock_run_command):
+        self.assertFalse(self.github_ops.is_copilot_work_finished(18))
+
+    def test_resolve_external_issue_number_prefers_branch_then_pr_body(self):
+        from src.github.github_operations import resolve_external_issue_number
+        ops = Mock(spec=GitHubOperations)
+        ops.filter_smartfix_labels.return_value = ["smartfix-id:abc"]
+        ops.extract_issue_number_from_pr_body.return_value = 17
+
+        ops.extract_issue_number_from_branch.return_value = 42
+        pr = {"head": {"ref": "copilot/fix-42"}, "body": "Fixes #17", "labels": [{"name": "smartfix-id:abc"}]}
+        self.assertEqual(resolve_external_issue_number(ops, pr), 42)
+        ops.extract_issue_number_from_pr_body.assert_not_called()
+
+        ops.extract_issue_number_from_branch.return_value = None
+        self.assertEqual(resolve_external_issue_number(ops, pr), 17)
+        ops.extract_issue_number_from_pr_body.assert_called_once_with("Fixes #17", ["smartfix-id:abc"])
+
     def _linked_pr(self, number, branch="copilot/gu0g-a8yr-fix-sql-injection-fed660cd", login="copilot-swe-agent",
                    typename="Bot", cross_repo=False, state="OPEN"):
         return {

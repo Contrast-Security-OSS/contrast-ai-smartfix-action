@@ -376,11 +376,12 @@ runs:
       shell: bash
       env:
         PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
       run: |
         event_name="${{ github.event_name }}"
         pr_action="${{ github.event.action }}"
         pr_merged="${{ github.event.pull_request.merged }}"
-        pr_head_ref=$(echo "${{ github.event.pull_request.head.ref }}" | tr '[:upper:]' '[:lower:]')
+        pr_head_ref=$(echo "$PR_HEAD_REF" | tr '[:upper:]' '[:lower:]')
 
         # Check if this is a SmartFix-generated branch.
         # Copilot names its branches after the issue title (copilot/<title-slug>-...), so a copilot/

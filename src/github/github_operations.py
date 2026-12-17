@@ -1001,6 +1001,36 @@ class GitHubOperations(ScmOperations):
             log(f"Error searching for Copilot PR for issue #{issue_number}: {e}", is_error=True)
             return None
 
+    def is_copilot_work_finished(self, pr_number: int) -> bool:
+        """
+        Whether Copilot has finished its work on the PR, according to the PR timeline.
+
+        Copilot records copilot_work_started and copilot_work_finished events on the PR. A re-run adds a
+        new started event, so the work is finished only when the latest of those events is a finish.
+
+        Args:
+            pr_number: The pull request number
+
+        Returns:
+            bool: True if Copilot's latest work event is a finish, False if it is still working,
+                  has not recorded any work yet, or the timeline could not be read
+        """
+        command = [
+            "gh", "api", "--paginate",
+            f"repos/{self.config.GITHUB_REPOSITORY}/issues/{pr_number}/timeline",
+            "--jq", '.[] | select(.event == "copilot_work_started" or .event == "copilot_work_finished") | .event'
+        ]
+
+        try:
+            output = run_command(command, env=self.get_gh_env(), check=False)
+            events = [line.strip() for line in (output or "").splitlines() if line.strip()]
+            finished = bool(events) and events[-1] == "copilot_work_finished"
+            debug_log(f"Copilot work events on PR #{pr_number}: {events}, finished={finished}")
+            return finished
+        except Exception as e:
+            log(f"Error reading the timeline of PR #{pr_number}: {e}", is_error=True)
+            return False
+
     def find_open_pr_for_issue(self, issue_number: int, issue_title: str) -> Optional[PRInfo]:
         """
         Finds an open pull request associated with the given issue number.
@@ -1683,3 +1713,26 @@ class GitHubOperations(ScmOperations):
         except Exception as e:
             log(f"Failed to add reviewers to PR #{pr_number}: {e}", is_warning=True)
             return False
+
+
+def resolve_external_issue_number(github_ops: "GitHubOperations", pull_request: dict) -> Optional[int]:
+    """
+    Resolves the issue an external coding agent (Copilot or Claude Code) worked on for a PR.
+
+    The issue number is read from the branch name when it carries one, and otherwise from the closing
+    reference in the PR body, which is how Copilot's current branch naming links back to the issue.
+
+    Args:
+        github_ops: GitHubOperations instance
+        pull_request: The pull request event payload
+
+    Returns:
+        Optional[int]: The issue number, or None if it cannot be determined
+    """
+    branch_name = (pull_request.get("head") or {}).get("ref") or ""
+    issue_number = github_ops.extract_issue_number_from_branch(branch_name)
+    if issue_number:
+        return issue_number
+
+    smartfix_labels = github_ops.filter_smartfix_labels(pull_request.get("labels", []))
+    return github_ops.extract_issue_number_from_pr_body(pull_request.get("body"), smartfix_labels)

@@ -111,6 +111,7 @@ jobs:
 * Replace `v1` with the specific version of the SmartFix GitHub Action you intend to use.
 * The `contrast_app_id` must correspond to the Contrast Application ID for the code in the repository where this action runs.  To find the app ID, visit the application page in the Contrast web UI, then use the last UUID in the URL (immediately after `/applications/`) as the app ID value.  For NorthStar-only organizations, `contrast_app_id` (and `contrast_app_ids`) is optional: omit it and SmartFix runs in SAST-only mode, addressing static findings repo-wide without an app ID; set it and SmartFix will also address IAST issues for that specific application.
 * Set the `coding_agent` value to `GITHUB_COPILOT` to force the SmartFix GitHub Action to use the GitHub Copilot coding agent.
+* Copilot names its branches after the issue title (`copilot/<title-slug>-...`) rather than `copilot/fix-<issue number>`. If your own workflow filters the PR closed events by branch name, match the `copilot/` prefix instead of `copilot/fix-`. SmartFix recognizes its Copilot PRs by the `copilot/` prefix together with the `smartfix-id:` label it adds.
 
 ### Supported Languages
 

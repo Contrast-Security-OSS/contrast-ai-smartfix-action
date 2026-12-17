@@ -24,6 +24,7 @@ from typing import Optional
 from src.utils import log, debug_log, error_exit, tail_string
 from src.config import Config
 from src.github.github_operations import GitHubOperations
+from src.github.constants import COPILOT_WORK_MAX_ATTEMPTS, COPILOT_WORK_POLL_SECONDS
 from src.smartfix.domains.telemetry import telemetry_handler
 from src.contrast_api import notify_remediation_pr_opened_org
 from src.smartfix.shared.failure_categories import FailureCategory
@@ -309,7 +310,6 @@ Please review this security vulnerability and implement appropriate fixes to add
         debug_log(f"Polling for PR creation for issue #{issue_number}, max {max_attempts} attempts with exponential backoff")
 
         # Create a single GitHubOperations instance to reuse across poll attempts
-        # This allows the issue timestamp cache to persist and reduce API calls
         github_ops = GitHubOperations()
 
         for attempt in range(1, max_attempts + 1):
@@ -322,12 +322,16 @@ Please review this security vulnerability and implement appropriate fixes to add
                     time.sleep(25)
                 pr_info = self._process_claude_workflow_run(issue_number, remediation_id)
             else:
-                # GitHub Copilot agent - find the PR it linked to the issue
-                pr_info = self._process_copilot_pr(issue_number, github_ops)
+                # GitHub Copilot agent - find the PR GitHub has linked to the issue
+                pr_info = github_ops.find_copilot_pr_for_issue(issue_number)
 
             if pr_info:
                 pr_number = pr_info.get("number")
                 pr_url = pr_info.get("url")
+
+                if self.config.CODING_AGENT != CodingAgents.CLAUDE_CODE.name and not self._wait_for_copilot_work(pr_number, github_ops):
+                    log(f"Copilot did not finish its work on PR #{pr_number} for issue #{issue_number}", is_error=True)
+                    return None
 
                 # Add vulnerability and remediation labels to the PR
                 labels_to_add = [vulnerability_label, remediation_label]
@@ -374,6 +378,35 @@ Please review this security vulnerability and implement appropriate fixes to add
 
         log(f"No PR found for issue #{issue_number} after {max_attempts} polling attempts", is_error=True)
         return None
+
+    def _wait_for_copilot_work(self, pr_number: int, github_ops: GitHubOperations,
+                               max_attempts: int = COPILOT_WORK_MAX_ATTEMPTS,
+                               sleep_seconds: int = COPILOT_WORK_POLL_SECONDS) -> bool:
+        """
+        Wait for Copilot to finish working on its PR.
+
+        Copilot opens its draft PR early in its run, so finding the PR does not mean the fix is ready.
+        The PR timeline records when Copilot's work finishes.
+
+        Args:
+            pr_number: The Copilot PR number
+            github_ops: Shared GitHubOperations instance
+            max_attempts: Maximum number of timeline checks
+            sleep_seconds: Seconds between checks
+
+        Returns:
+            bool: True if Copilot finished, False if it had not finished after max_attempts checks
+        """
+        for attempt in range(1, max_attempts + 1):
+            if github_ops.is_copilot_work_finished(pr_number):
+                log(f"Copilot finished its work on PR #{pr_number}")
+                return True
+
+            debug_log(f"Copilot is still working on PR #{pr_number} (check {attempt}/{max_attempts})")
+            if attempt < max_attempts:
+                time.sleep(sleep_seconds)
+
+        return False
 
     def _process_claude_workflow_run(self, issue_number: int, remediation_id: str,) -> Optional[dict]:
         """
@@ -483,36 +516,6 @@ Please review this security vulnerability and implement appropriate fixes to add
             msg = f"Error processing Claude external agent run : {str(e)}"
             log(msg, is_error=True)
             self._update_telemetry_and_exit_claude_agent_failure(msg, remediation_id, issue_number)
-            return None
-
-    def _process_copilot_pr(self, issue_number: int, github_ops: GitHubOperations) -> Optional[dict]:
-        """
-        Look for the PR Copilot created for the issue.
-
-        Copilot opens its own draft PR early in its run and links it to the issue with a closing
-        reference in the PR body. The PR is found through that link rather than through Copilot's
-        workflow run or branch name, neither of which is stable.
-
-        Args:
-            issue_number: The GitHub issue number
-            github_ops: Shared GitHubOperations instance (reused across polling attempts)
-
-        Returns:
-            Optional[dict]: PR info dict with keys: number, url, title, headRefName, baseRefName, state
-                           Returns None if the PR has not been created yet
-        """
-        try:
-            pr_info = github_ops.find_copilot_pr_for_issue(issue_number)
-
-            if not pr_info:
-                debug_log(f"No Copilot PR found for issue #{issue_number}, checking again...")
-                return None
-
-            log(f"Found Copilot PR #{pr_info.get('number')} on branch '{pr_info.get('headRefName')}' for issue #{issue_number}")
-            return pr_info
-
-        except Exception as e:
-            log(f"Error looking for Copilot PR for issue #{issue_number}: {e}", is_error=True)
             return None
 
     def _process_claude_comment_body(self, comment_body: str, remediation_id: str, issue_number: int) -> dict:  # noqa: C901

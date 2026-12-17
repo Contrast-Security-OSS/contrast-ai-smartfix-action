@@ -18,7 +18,7 @@ Runs a full SmartFix scenario test against a target repository. Automates the pr
 ### What it does
 
 1. **Pin branch** — Updates the target repo's workflow file to use the feature branch via the GitHub API (no local checkout required)
-2. **Close open SmartFix PRs** — Closes any existing SmartFix PRs (`smartfix/remediation-*`, `copilot/fix-*`, `claude/issue-*`) to ensure a clean run
+2. **Close open SmartFix PRs** — Closes any existing SmartFix PRs (`smartfix/remediation-*`, `copilot/*`, `claude/issue-*`) to ensure a clean run
 3. **Wait for settle** — Polls until no workflow runs are active (avoids race conditions from the close events)
 4. **Trigger dispatch** — Fires a `workflow_dispatch` event on the target workflow
 5. **Poll until complete** — Polls every 30 seconds (up to 25 minutes) and prints the run URL immediately

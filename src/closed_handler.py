@@ -25,7 +25,7 @@ import sys
 from src import contrast_api
 from src.config import get_config  # Using get_config function instead of direct import
 from src.utils import debug_log, extract_remediation_id_from_branch, extract_remediation_id_from_labels, log
-from src.github.github_operations import GitHubOperations, extract_vulnerability_info
+from src.github.github_operations import GitHubOperations, extract_vulnerability_info, resolve_external_issue_number
 from src.smartfix.domains.telemetry import telemetry_handler
 
 
@@ -79,14 +79,12 @@ def _extract_remediation_info(pull_request: dict) -> tuple:
 
     if coding_agent in ("EXTERNAL-CLAUDE_CODE", "EXTERNAL-GITHUB_COPILOT"):
         github_ops = GitHubOperations()
-        smartfix_labels = github_ops.filter_smartfix_labels(labels)
-        issue_number = (github_ops.extract_issue_number_from_branch(branch_name)
-                        or github_ops.extract_issue_number_from_pr_body(pull_request.get("body"), smartfix_labels))
+        issue_number = resolve_external_issue_number(github_ops, pull_request)
         if issue_number:
             telemetry_handler.update_telemetry("additionalAttributes.externalIssueNumber", issue_number)
-            debug_log(f"Extracted external issue number from branch name: {issue_number}")
+            debug_log(f"Extracted external issue number: {issue_number}")
         else:
-            debug_log(f"Could not extract issue number from branch name: {branch_name}")
+            debug_log(f"Could not extract issue number from branch name or PR body: {branch_name}")
     debug_log(f"Determined coding agent to be: {coding_agent}")
     telemetry_handler.update_telemetry("additionalAttributes.codingAgent", coding_agent)
 
@@ -172,8 +170,7 @@ def _cleanup_smartfix_labels(pull_request: dict, labels: list) -> None:
 
         branch_name = pull_request.get("head", {}).get("ref") or ""
         if branch_name.startswith(("claude/issue-", "copilot/")):
-            issue_number = (github_ops.extract_issue_number_from_branch(branch_name)
-                            or github_ops.extract_issue_number_from_pr_body(pull_request.get("body"), smartfix_labels))
+            issue_number = resolve_external_issue_number(github_ops, pull_request)
             if issue_number:
                 github_ops.remove_labels_from_issue(issue_number, smartfix_labels)
     except Exception as e:

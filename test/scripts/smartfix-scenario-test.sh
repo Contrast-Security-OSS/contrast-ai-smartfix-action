@@ -182,7 +182,7 @@ ok "Workflow file pinned to @$BRANCH (was @$ORIGINAL_REF)"
 
 info "Step 2: Closing open SmartFix PRs in $REPO ..."
 
-SMARTFIX_BRANCH_RE="^(smartfix/remediation-|copilot/fix-|claude/issue-)"
+SMARTFIX_BRANCH_RE="^(smartfix/remediation-|copilot/|claude/issue-)"
 
 OPEN_PRS=$(gh pr list \
   --repo "$REPO" \
