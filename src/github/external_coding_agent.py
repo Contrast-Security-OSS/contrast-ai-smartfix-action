@@ -295,6 +295,9 @@ Please review this security vulnerability and implement appropriate fixes to add
         - Adds ±20% random jitter to prevent thundering herd
         - Max 22 attempts with ~8 minutes total timeout
 
+        For GitHub Copilot, once the PR is found this also waits (up to about 30 minutes) for Copilot to
+        finish its work before labelling the PR and notifying the backend.
+
         Args:
             issue_number: The issue number to check for a PR
             remediation_id: The remediation ID for telemetry and API notification
