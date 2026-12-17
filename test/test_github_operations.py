@@ -503,46 +503,72 @@ class TestGitHubOperations(unittest.TestCase):
                 result = self.github_ops.extract_issue_number_from_branch(branch_name)
                 self.assertEqual(result, expected)
 
-    def _copilot_pr(self, number, branch, body, title="[WIP] Fix SQL injection"):
+    def _linked_pr(self, number, branch="copilot/gu0g-a8yr-fix-sql-injection-fed660cd", login="copilot-swe-agent",
+                   typename="Bot", cross_repo=False, state="OPEN"):
         return {
-            "number": number, "url": f"https://github.com/test/repo/pull/{number}", "title": title,
-            "headRefName": branch, "baseRefName": "main", "state": "OPEN", "body": body,
+            "number": number, "url": f"https://github.com/test/repo/pull/{number}", "title": "[WIP] Fix SQL injection",
+            "state": state, "headRefName": branch, "baseRefName": "main", "isCrossRepository": cross_repo,
+            "author": {"login": login, "__typename": typename},
         }
 
+    def _linked_prs_response(self, *prs):
+        return json.dumps({"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": list(prs)}}}}})
+
     @patch('src.github.github_operations.run_command')
-    def test_find_copilot_pr_for_issue_matches_closing_reference(self, mock_run_command):
-        """Copilot PR is found through the issue link, whatever its branch or title is."""
-        prs = [
-            self._copilot_pr(30, "copilot/other-work-1a2b", "Fixes #99"),
-            self._copilot_pr(18, "copilot/gu0g-a8yr-vqfy-4ujf-fix-sql-injection-fed660cd", "Original issue\n\nFixes #17"),
-        ]
-        mock_run_command.return_value = json.dumps(prs)
+    def test_find_copilot_pr_for_issue_uses_linked_prs_of_the_issue(self, mock_run_command):
+        """Copilot PR is found through GitHub's issue link, whatever its branch or title is."""
+        mock_run_command.return_value = self._linked_prs_response(self._linked_pr(18))
 
         result = self.github_ops.find_copilot_pr_for_issue(17)
 
         self.assertEqual(result["number"], 18)
-        self.assertEqual(result["headRefName"], prs[1]["headRefName"])
-        self.assertNotIn("body", result)
-        self.assertNotIn("--workflow", mock_run_command.call_args[0][0])
+        self.assertEqual(result["headRefName"], "copilot/gu0g-a8yr-fix-sql-injection-fed660cd")
+        self.assertNotIn("author", result)
+        command = mock_run_command.call_args[0][0]
+        self.assertEqual(command[:3], ["gh", "api", "graphql"])
+        self.assertIn("number=17", command)
+        self.assertIn("owner=test-owner", command)
+        self.assertIn("name=test-repo", command)
+        self.assertNotIn("--workflow", command)
 
     @patch('src.github.github_operations.run_command')
-    def test_find_copilot_pr_for_issue_does_not_match_prefix_of_longer_number(self, mock_run_command):
-        mock_run_command.return_value = json.dumps([self._copilot_pr(5, "copilot/x", "Fixes #170")])
+    def test_find_copilot_pr_for_issue_rejects_fork_prs(self, mock_run_command):
+        """A fork PR with a copilot/ branch and a closing reference is not Copilot's PR."""
+        mock_run_command.return_value = self._linked_prs_response(self._linked_pr(5, cross_repo=True, login="mallory", typename="User"))
 
         self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
 
     @patch('src.github.github_operations.run_command')
-    def test_find_copilot_pr_for_issue_ignores_non_copilot_branches(self, mock_run_command):
-        mock_run_command.return_value = json.dumps([self._copilot_pr(5, "feature/mine", "Fixes #17")])
+    def test_find_copilot_pr_for_issue_rejects_non_copilot_authors(self, mock_run_command):
+        """A same-repository copilot/ branch opened by a human, or by another bot, is not Copilot's PR."""
+        for login, typename in (("some-contributor", "User"), ("copilot-fan", "User"), ("dependabot", "Bot")):
+            with self.subTest(login=login):
+                mock_run_command.return_value = self._linked_prs_response(self._linked_pr(5, login=login, typename=typename))
+                self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
 
-        self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
+    @patch('src.github.github_operations.run_command')
+    def test_find_copilot_pr_for_issue_skips_ineligible_prs_before_the_real_one(self, mock_run_command):
+        mock_run_command.return_value = self._linked_prs_response(
+            self._linked_pr(5, cross_repo=True),
+            self._linked_pr(6, branch="feature/mine"),
+            self._linked_pr(7, state="MERGED"),
+            self._linked_pr(18),
+        )
+
+        self.assertEqual(self.github_ops.find_copilot_pr_for_issue(17)["number"], 18)
 
     @patch('src.github.github_operations.run_command')
     def test_find_copilot_pr_for_issue_handles_empty_and_errors(self, mock_run_command):
-        mock_run_command.return_value = "[]"
+        mock_run_command.return_value = self._linked_prs_response()
+        self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
+
+        mock_run_command.return_value = json.dumps({"data": {"repository": {"issue": None}}, "errors": [{"type": "NOT_FOUND"}]})
         self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
 
         mock_run_command.return_value = "not json"
+        self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
+
+        mock_run_command.return_value = None
         self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
 
         mock_run_command.side_effect = Exception("gh failed")
@@ -552,8 +578,10 @@ class TestGitHubOperations(unittest.TestCase):
         cases = [
             ("Fixes #17", 17),
             ("blah\n\nfixes: #42 and more", 42),
-            ("Closes owner/repo#8", 8),
+            ("Closes test-owner/test-repo#8", 8),
+            ("Closes TEST-Owner/Test-Repo#8", 8),
             ("Resolved #3", 3),
+            ("Fixes #5\nCloses #5", 5),
             ("See #17 for details", None),
             ("", None),
             (None, None),
@@ -561,6 +589,25 @@ class TestGitHubOperations(unittest.TestCase):
         for body, expected in cases:
             with self.subTest(body=body):
                 self.assertEqual(self.github_ops.extract_issue_number_from_pr_body(body), expected)
+
+    def test_extract_issue_number_from_pr_body_ignores_other_repositories(self):
+        """A reference qualified with another repository must not resolve to the local issue of the same number."""
+        self.assertIsNone(self.github_ops.extract_issue_number_from_pr_body("Fixes other/repo#17"))
+        self.assertEqual(self.github_ops.extract_issue_number_from_pr_body("Fixes other/repo#17\nFixes #9"), 9)
+
+    @patch.object(GitHubOperations, 'find_issue_with_label')
+    def test_extract_issue_number_from_pr_body_uses_label_to_pick_between_issues(self, mock_find_issue):
+        """With several closing references the issue carrying the SmartFix label is chosen, not the first one."""
+        mock_find_issue.side_effect = lambda label: 17 if label == "smartfix-id:abc" else None
+
+        result = self.github_ops.extract_issue_number_from_pr_body("Fixes #8\nFixes #17", ["contrast-vuln-id:x", "smartfix-id:abc"])
+
+        self.assertEqual(result, 17)
+
+    @patch.object(GitHubOperations, 'find_issue_with_label', return_value=None)
+    def test_extract_issue_number_from_pr_body_is_none_when_ambiguous(self, mock_find_issue):
+        self.assertIsNone(self.github_ops.extract_issue_number_from_pr_body("Fixes #8\nFixes #17", ["smartfix-id:abc"]))
+        self.assertIsNone(self.github_ops.extract_issue_number_from_pr_body("Fixes #8\nFixes #17"))
 
     @patch('src.github.github_operations.log')
     @patch('src.github.github_operations.error_exit')
@@ -780,16 +827,7 @@ class TestGitHubOperations(unittest.TestCase):
     @patch('src.github.github_operations.run_command')
     def test_find_open_pr_for_issue_copilot_pr(self, mock_run_command):
         """Open Copilot PR is found via the issue link even with the current copilot/<slug> branch naming."""
-        mock_pr_data = [{
-            "number": 456,
-            "url": "https://github.com/test/repo/pull/456",
-            "title": "Review reported product search SQL injection",
-            "headRefName": "copilot/gu0g-a8yr-vqfy-4ujf-fix-sql-injection-fed660cd",
-            "baseRefName": "main",
-            "state": "OPEN",
-            "body": "Fixes #123"
-        }]
-        mock_run_command.return_value = json.dumps(mock_pr_data)
+        mock_run_command.return_value = self._linked_prs_response(self._linked_pr(456))
 
         result = self.github_ops.find_open_pr_for_issue(123, "Test Issue")
 

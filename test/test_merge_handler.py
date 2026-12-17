@@ -489,7 +489,7 @@ class TestCleanupSmartfixLabels(unittest.TestCase):
         with patch('src.merge_handler.GitHubOperations', return_value=ops):
             merge_handler._cleanup_smartfix_labels(pull_request, labels)
 
-        ops.extract_issue_number_from_pr_body.assert_called_once_with("Fixes #17")
+        ops.extract_issue_number_from_pr_body.assert_called_once_with("Fixes #17", ["smartfix-id:abc"])
         ops.remove_labels_from_issue.assert_called_once_with(17, ["smartfix-id:abc"])
 
     def test_extract_remediation_info_copilot_slug_branch(self):

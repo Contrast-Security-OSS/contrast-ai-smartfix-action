@@ -36,13 +36,49 @@ from src.github.constants import (
 )
 
 
-# Matches GitHub closing keywords followed by an issue reference, e.g. "Fixes #17" or "closes owner/repo#17"
-_CLOSING_REFERENCE = re.compile(r'\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+(?:[\w.-]+/[\w.-]+)?#(\d+)', re.IGNORECASE)
+# Matches GitHub closing keywords followed by an issue reference, e.g. "Fixes #17" or "closes owner/repo#17".
+# Group 1 is the optional owner/repo qualifier, group 2 the issue number.
+_CLOSING_REFERENCE = re.compile(r'\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+(?:([\w.-]+/[\w.-]+))?#(\d+)', re.IGNORECASE)
+
+# GraphQL for the open PRs GitHub links to an issue (the ones shown as linked pull requests on the issue)
+_LINKED_PRS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      closedByPullRequestsReferences(first: 20, includeClosedPrs: false) {
+        nodes {
+          number url title state headRefName baseRefName isCrossRepository
+          author { login __typename }
+        }
+      }
+    }
+  }
+}
+"""
 
 
-def _closing_issue_numbers(body: Optional[str]) -> List[int]:
-    """Returns the issue numbers a PR body references with a closing keyword, in order."""
-    return [int(n) for n in _CLOSING_REFERENCE.findall(body or "")]
+def _closing_issue_numbers(body: Optional[str], repository: str) -> List[int]:
+    """
+    Returns the numbers of issues in `repository` that a PR body references with a closing keyword, in order.
+    References qualified with a different repository are ignored.
+    """
+    numbers = []
+    for qualifier, number in _CLOSING_REFERENCE.findall(body or ""):
+        if qualifier and qualifier.lower() != (repository or "").lower():
+            continue
+        numbers.append(int(number))
+    return numbers
+
+
+def _is_copilot_agent_pr(pr: dict) -> bool:
+    """True for a same-repository PR on a copilot/ branch opened by the Copilot coding agent bot."""
+    author = pr.get("author") or {}
+    return (
+        (pr.get("headRefName") or "").startswith("copilot/")
+        and not pr.get("isCrossRepository")
+        and author.get("__typename") == "Bot"
+        and "copilot" in (author.get("login") or "").lower()
+    )
 
 
 def _label_name(label) -> str:
@@ -921,8 +957,10 @@ class GitHubOperations(ScmOperations):
         Finds the open pull request Copilot created for the given issue.
 
         Copilot names its branches and titles its PRs after the issue title, not the issue number, and
-        both have changed over time. The one stable signal is the closing reference ("Fixes #N") in the
-        PR body, so match on that for any open PR from a copilot/ branch.
+        both have changed over time. The one stable signal is the link GitHub records between the issue
+        and the PR (from the "Fixes #N" reference Copilot puts in the PR body), so ask GitHub for the
+        PRs linked to the issue and keep the one the Copilot coding agent opened from a branch in this
+        repository.
 
         Args:
             issue_number: The issue number to find a PR for
@@ -931,31 +969,33 @@ class GitHubOperations(ScmOperations):
             PRInfo: number, url, title, headRefName, baseRefName and state of the PR, or None if not found
         """
         debug_log(f"Searching for open Copilot PR linked to issue #{issue_number}")
-        pr_list_command = [
-            "gh", "pr", "list",
-            "--repo", self.config.GITHUB_REPOSITORY,
-            "--state", "open",
-            "--limit", str(GITHUB_PR_LIST_LIMIT),
-            "--json", "number,url,title,headRefName,baseRefName,state,body"
+        owner, _, name = (self.config.GITHUB_REPOSITORY or "").partition("/")
+        command = [
+            "gh", "api", "graphql",
+            "-f", f"query={_LINKED_PRS_QUERY}",
+            "-f", f"owner={owner}",
+            "-f", f"name={name}",
+            "-F", f"number={issue_number}"
         ]
 
+        output = None
         try:
-            pr_list_output = run_command(pr_list_command, env=self.get_gh_env(), check=False)
-            if not pr_list_output:
+            output = run_command(command, env=self.get_gh_env(), check=False)
+            if not output:
                 return None
 
-            for pr in json.loads(pr_list_output):
-                if not (pr.get("headRefName") or "").startswith("copilot/"):
-                    continue
-                if issue_number in _closing_issue_numbers(pr.get("body")):
-                    pr.pop("body", None)
-                    log(f"Found open Copilot PR #{pr.get('number')} for issue #{issue_number}: {pr.get('title')}")
-                    return pr
+            issue = ((json.loads(output).get("data") or {}).get("repository") or {}).get("issue") or {}
+            linked_prs = (issue.get("closedByPullRequestsReferences") or {}).get("nodes") or []
 
-            debug_log(f"No open Copilot PR references issue #{issue_number}")
+            for pr in linked_prs:
+                if pr.get("state") == "OPEN" and _is_copilot_agent_pr(pr):
+                    log(f"Found open Copilot PR #{pr.get('number')} for issue #{issue_number}: {pr.get('title')}")
+                    return {key: pr.get(key) for key in ("number", "url", "title", "headRefName", "baseRefName", "state")}
+
+            debug_log(f"No open Copilot PR is linked to issue #{issue_number}")
             return None
         except json.JSONDecodeError:
-            log(f"Could not parse JSON output from gh pr list: {pr_list_output}", is_error=True)
+            log(f"Could not parse JSON output from gh api graphql: {output}", is_error=True)
             return None
         except Exception as e:
             log(f"Error searching for Copilot PR for issue #{issue_number}: {e}", is_error=True)
@@ -1478,19 +1518,32 @@ class GitHubOperations(ScmOperations):
 
         return None
 
-    def extract_issue_number_from_pr_body(self, body: Optional[str]) -> Optional[int]:
+    def extract_issue_number_from_pr_body(self, body: Optional[str], smartfix_labels: Optional[List[str]] = None) -> Optional[int]:
         """
-        Extracts the issue number from a closing reference ("Fixes #N") in a PR body.
+        Extracts the issue number from the closing references ("Fixes #N") in a PR body.
         Copilot's current branch names no longer carry the issue number, but its PR body does.
+
+        References to other repositories are ignored. When the body references several issues, the one
+        carrying a SmartFix label is used, and None is returned if that cannot be determined.
 
         Args:
             body: The pull request body
+            smartfix_labels: SmartFix labels on the PR, used to pick between several referenced issues
 
         Returns:
-            Optional[int]: The first referenced issue number, or None if there is none
+            Optional[int]: The issue number, or None if there is none or it is ambiguous
         """
-        numbers = _closing_issue_numbers(body)
-        return numbers[0] if numbers else None
+        numbers = list(dict.fromkeys(_closing_issue_numbers(body, self.config.GITHUB_REPOSITORY)))
+        if len(numbers) <= 1:
+            return numbers[0] if numbers else None
+
+        for label in smartfix_labels or []:
+            labelled_issue = self.find_issue_with_label(label)
+            if labelled_issue in numbers:
+                return labelled_issue
+
+        debug_log(f"PR body references several issues {numbers} and none carries a SmartFix label")
+        return None
 
     def get_latest_branch_by_pattern(self, pattern: str) -> Optional[str]:
         """
