@@ -20,11 +20,12 @@
 
 import re
 import unittest
-from unittest.mock import patch, Mock, ANY
+from unittest.mock import patch, Mock
 
 # Test setup imports (path is set up by conftest.py)
 from src.config import get_config, reset_config
 from src.github.external_coding_agent import ExternalCodingAgent
+from src.github.github_operations import GitHubOperations
 from src.smartfix.domains.vulnerability import Vulnerability
 from src.smartfix.domains.vulnerability.context import (
     RemediationContext, BuildConfiguration, RepositoryConfiguration, PromptConfiguration
@@ -38,6 +39,10 @@ class TestExternalCodingAgent(unittest.TestCase):
         """Set up test environment before each test"""
         reset_config()  # Reset the config singleton
         self.config = get_config(testing=True)
+        # Copilot work is finished unless a test says otherwise
+        work_finished_patcher = patch('src.github.github_operations.GitHubOperations.is_copilot_work_finished', return_value=True)
+        self.mock_work_finished = work_finished_patcher.start()
+        self.addCleanup(work_finished_patcher.stop)
 
     def tearDown(self):
         """Clean up after each test"""
@@ -99,7 +104,7 @@ class TestExternalCodingAgent(unittest.TestCase):
     @patch('src.github.github_operations.GitHubOperations.find_issue_with_label')
     @patch('src.github.github_operations.GitHubOperations.create_issue')
     @patch('src.github.github_operations.GitHubOperations.add_labels_to_pr')
-    @patch('src.github.external_coding_agent.ExternalCodingAgent._process_copilot_workflow_run')
+    @patch('src.github.github_operations.GitHubOperations.find_copilot_pr_for_issue')
     @patch('src.contrast_api.notify_remediation_pr_opened_org')
     @patch('src.github.external_coding_agent.time.sleep')  # Mock sleep to speed up tests
     @patch('src.smartfix.domains.telemetry.telemetry_handler.update_telemetry')
@@ -317,7 +322,7 @@ class TestExternalCodingAgent(unittest.TestCase):
         mock_sleep.assert_not_called()
 
     @patch('src.github.github_operations.GitHubOperations.add_labels_to_pr')
-    @patch('src.github.external_coding_agent.ExternalCodingAgent._process_copilot_workflow_run')
+    @patch('src.github.github_operations.GitHubOperations.find_copilot_pr_for_issue')
     @patch('src.github.external_coding_agent.notify_remediation_pr_opened_org')
     @patch('src.github.external_coding_agent.time.sleep')  # Mock sleep to speed up tests
     @patch('src.github.external_coding_agent.log')
@@ -349,7 +354,7 @@ class TestExternalCodingAgent(unittest.TestCase):
 
         # Verify results
         self.assertEqual(result, pr_info)
-        mock_process_copilot.assert_called_once_with(456, ANY)
+        mock_process_copilot.assert_called_once_with(456)
         mock_notify.assert_called_once_with(
             remediation_id="REM-789",
             pr_number=123,
@@ -364,7 +369,7 @@ class TestExternalCodingAgent(unittest.TestCase):
         mock_sleep.assert_not_called()
 
     @patch('src.github.github_operations.GitHubOperations.add_labels_to_pr')
-    @patch('src.github.external_coding_agent.ExternalCodingAgent._process_copilot_workflow_run')
+    @patch('src.github.github_operations.GitHubOperations.find_copilot_pr_for_issue')
     @patch('src.github.external_coding_agent.notify_remediation_pr_opened_org')
     @patch('src.github.external_coding_agent.time.sleep')
     @patch('src.github.external_coding_agent.log')
@@ -408,7 +413,7 @@ class TestExternalCodingAgent(unittest.TestCase):
             self.assertGreaterEqual(sleep_value, 0.008)  # 0.01 * 0.8
             self.assertLessEqual(sleep_value, 0.012)  # 0.01 * 1.2
 
-    @patch('src.github.external_coding_agent.ExternalCodingAgent._process_copilot_workflow_run')
+    @patch('src.github.github_operations.GitHubOperations.find_copilot_pr_for_issue')
     @patch('src.contrast_api.notify_remediation_pr_opened_org')
     @patch('src.github.external_coding_agent.time.sleep')
     @patch('src.github.external_coding_agent.log')
@@ -444,7 +449,7 @@ class TestExternalCodingAgent(unittest.TestCase):
             self.assertLessEqual(sleep_value, 0.012)  # 0.01 * 1.2
 
     @patch('src.github.github_operations.GitHubOperations.add_labels_to_pr')
-    @patch('src.github.external_coding_agent.ExternalCodingAgent._process_copilot_workflow_run')
+    @patch('src.github.github_operations.GitHubOperations.find_copilot_pr_for_issue')
     @patch('src.github.external_coding_agent.notify_remediation_pr_opened_org')
     @patch('src.github.external_coding_agent.time.sleep')
     @patch('src.github.external_coding_agent.log')
@@ -478,7 +483,7 @@ class TestExternalCodingAgent(unittest.TestCase):
         self.assertEqual(result, pr_info)  # Still returns PR info even if notification fails
         mock_notify.assert_called_once()
         mock_add_labels.assert_called_once_with(123, ["contrast-vuln-id:VULN-12345", "smartfix-id:remediation-67890"])
-        mock_process_copilot.assert_called_once_with(456, ANY)
+        mock_process_copilot.assert_called_once_with(456)
         # No sleep calls needed
         mock_sleep.assert_not_called()
 
@@ -1175,6 +1180,60 @@ class TestExternalCodingAgent(unittest.TestCase):
                                                        'https://github.com/dougj-contrast/django_vuln/compare/main...claude/issue-103-20250919-1726?quick_pull=1')]):
             result2 = agent._process_claude_comment_body(comment_body, remediation_id, issue_number)
             self.assertEqual(result2["head_branch_from_url"], "claude/issue-103-20250919-1726")
+
+    @patch('src.github.github_operations.GitHubOperations.add_labels_to_pr', return_value=True)
+    @patch('src.github.github_operations.GitHubOperations.find_copilot_pr_for_issue')
+    @patch('src.github.external_coding_agent.notify_remediation_pr_opened_org', return_value=True)
+    @patch('src.github.external_coding_agent.time.sleep')
+    @patch('src.github.external_coding_agent.log')
+    @patch('src.github.external_coding_agent.debug_log')
+    def test_poll_for_pr_waits_for_copilot_to_finish_before_labelling_and_notifying(
+            self, mock_debug_log, mock_log, mock_sleep, mock_notify, mock_find_pr, mock_add_labels):
+        pr_info = {"number": 18, "url": "https://github.com/owner/repo/pull/18", "title": "[WIP] Fix"}
+        mock_find_pr.return_value = pr_info
+        self.mock_work_finished.side_effect = [False, False, True]
+
+        result = ExternalCodingAgent(self.config)._process_external_coding_agent_run(
+            issue_number=17, issue_title="t", remediation_id="REM-1", vulnerability_label="contrast-vuln-id:V",
+            remediation_label="smartfix-id:R", is_existing_issue=False, max_attempts=3, base_sleep_seconds=0.01)
+
+        self.assertEqual(result, pr_info)
+        self.assertEqual(self.mock_work_finished.call_count, 3)
+        self.assertEqual(self.mock_work_finished.call_args_list[0][0], (18,))
+        mock_add_labels.assert_called_once()
+        mock_notify.assert_called_once()
+
+    @patch('src.github.external_coding_agent.time.sleep')
+    @patch('src.github.external_coding_agent.log')
+    @patch('src.github.external_coding_agent.debug_log')
+    def test_wait_for_copilot_work_gives_up_after_max_attempts(self, mock_debug_log, mock_log, mock_sleep):
+        self.mock_work_finished.return_value = False
+
+        result = ExternalCodingAgent(self.config)._wait_for_copilot_work(18, GitHubOperations(), max_attempts=4, sleep_seconds=30)
+
+        self.assertFalse(result)
+        self.assertEqual(self.mock_work_finished.call_count, 4)
+        self.assertEqual(mock_sleep.call_count, 3)  # no sleep after the last check
+
+    @patch('src.github.github_operations.GitHubOperations.add_labels_to_pr', return_value=True)
+    @patch('src.github.github_operations.GitHubOperations.find_copilot_pr_for_issue')
+    @patch('src.github.external_coding_agent.notify_remediation_pr_opened_org', return_value=True)
+    @patch('src.github.external_coding_agent.time.sleep')
+    @patch('src.github.external_coding_agent.log')
+    @patch('src.github.external_coding_agent.debug_log')
+    def test_poll_for_pr_does_not_label_or_notify_an_unfinished_copilot_pr(
+            self, mock_debug_log, mock_log, mock_sleep, mock_notify, mock_find_pr, mock_add_labels):
+        mock_find_pr.return_value = {"number": 18, "url": "https://github.com/owner/repo/pull/18", "title": "[WIP] Fix"}
+        self.mock_work_finished.return_value = False
+
+        with patch.object(ExternalCodingAgent, '_wait_for_copilot_work', return_value=False):
+            result = ExternalCodingAgent(self.config)._process_external_coding_agent_run(
+                issue_number=17, issue_title="t", remediation_id="REM-1", vulnerability_label="contrast-vuln-id:V",
+                remediation_label="smartfix-id:R", is_existing_issue=False, max_attempts=3, base_sleep_seconds=0.01)
+
+        self.assertIsNone(result)
+        mock_add_labels.assert_not_called()
+        mock_notify.assert_not_called()
 
 
 if __name__ == '__main__':

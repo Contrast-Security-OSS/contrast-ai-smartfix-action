@@ -14,7 +14,7 @@ If you or your company do not have a CLA on file with Contrast Security, please 
 
 - **Feature branches**: Branch from `release_candidate`
 - **Pull requests**: Merge into `release_candidate`
-- **Release process**: Periodically, `release_candidate` is merged to `main` for releases
+- **Release process**: Periodically, `release_candidate` is merged to `main` for releases. Releases are then cut by running the **Release** workflow from `main` in the Actions tab (it publishes the release with the SBOM attached and moves the `v1` tag)
 
 ```bash
 # Create a new feature branch from release_candidate

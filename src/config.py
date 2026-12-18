@@ -520,12 +520,12 @@ class Config:
         """Validate CONTRAST_CI_LLM_* and build the token provider. Errors never echo the values."""
         if self.USE_CONTRAST_LLM:
             raise ConfigurationError("Error: CONTRAST_CI_LLM_GATEWAY_URL requires USE_CONTRAST_LLM=false.")
-        # Converse is the only Bedrock API gateway mode supports; plain bedrock/ lets LiteLLM choose the API per model.
+        # The gateway API must be explicit: plain bedrock/ lets LiteLLM choose Converse or InvokeModel per model.
         # Case-sensitive on purpose: LiteLLM routes bedrock/Converse/... to InvokeModel.
-        if not (self.AGENT_MODEL or "").startswith("bedrock/converse/"):
+        if not (self.AGENT_MODEL or "").startswith(("bedrock/converse/", "bedrock/invoke/")):
             raise ConfigurationError(
                 "Error: CONTRAST_CI_LLM_GATEWAY_URL requires an AGENT_MODEL starting with 'bedrock/converse/' "
-                "(for example bedrock/converse/us.anthropic.claude-sonnet-4-5-20250929-v1:0)."
+                "or 'bedrock/invoke/' (for example bedrock/converse/us.anthropic.claude-sonnet-4-5-20250929-v1:0)."
             )
         if not gateway_url.startswith("https://"):
             raise ConfigurationError("Error: CONTRAST_CI_LLM_GATEWAY_URL must be an https:// URL.")

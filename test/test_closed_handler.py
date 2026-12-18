@@ -430,6 +430,7 @@ class TestCleanupSmartfixLabels(unittest.TestCase):
         ops = Mock(spec=GitHubOperations)
         ops.filter_smartfix_labels.return_value = smartfix_label_names
         ops.extract_issue_number_from_branch.return_value = issue_number
+        ops.extract_issue_number_from_pr_body.return_value = None
         ops.remove_labels_from_pr.return_value = remove_pr_ok
         ops.remove_labels_from_issue.return_value = remove_issue_ok
         return ops
@@ -529,6 +530,38 @@ class TestCleanupSmartfixLabels(unittest.TestCase):
 
         ops.remove_labels_from_pr.assert_called_once_with(99, ["smartfix-id:abc"])
         ops.remove_labels_from_issue.assert_not_called()
+
+    def test_copilot_slug_branch_removes_issue_labels_using_issue_from_pr_body(self):
+        """Current copilot/<slug> branch has no issue number, so it is taken from the PR body."""
+        pull_request = {"number": 18, "body": "Fixes #17", "head": {"ref": "copilot/gu0g-a8yr-fix-sql-injection-fed660cd"}}
+        labels = [{"name": "smartfix-id:abc"}]
+        ops = self._build_mock_ops(["smartfix-id:abc"], issue_number=None)
+        ops.extract_issue_number_from_pr_body.return_value = 17
+
+        with patch('src.closed_handler.GitHubOperations', return_value=ops):
+            closed_handler._cleanup_smartfix_labels(pull_request, labels)
+
+        ops.extract_issue_number_from_pr_body.assert_called_once_with("Fixes #17", ["smartfix-id:abc"])
+        ops.remove_labels_from_issue.assert_called_once_with(17, ["smartfix-id:abc"])
+
+    def test_extract_remediation_info_copilot_slug_branch(self):
+        """Current copilot/<slug> branch is recognized as Copilot and the issue comes from the PR body."""
+        github_ops_mock = Mock(spec=GitHubOperations)
+        github_ops_mock.extract_issue_number_from_branch.return_value = None
+        github_ops_mock.extract_issue_number_from_pr_body.return_value = 17
+        pull_request = {
+            "head": {"ref": "copilot/gu0g-a8yr-fix-sql-injection-fed660cd"},
+            "body": "Fixes #17",
+            "labels": [{"name": "smartfix-id:REM-456"}]
+        }
+
+        with patch('src.closed_handler.GitHubOperations', return_value=github_ops_mock):
+            with patch('src.smartfix.domains.telemetry.telemetry_handler.update_telemetry') as telemetry_mock:
+                result = closed_handler._extract_remediation_info(pull_request)
+
+        self.assertEqual(result[0], "REM-456")
+        telemetry_mock.assert_any_call("additionalAttributes.codingAgent", "EXTERNAL-GITHUB_COPILOT")
+        telemetry_mock.assert_any_call("additionalAttributes.externalIssueNumber", 17)
 
     def test_unexpected_exception_is_swallowed(self):
         """An unexpected exception (e.g. GitHubOperations construction failure) is logged, not re-raised."""

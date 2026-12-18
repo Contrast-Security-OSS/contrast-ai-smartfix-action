@@ -111,6 +111,7 @@ jobs:
 * Replace `v1` with the specific version of the SmartFix GitHub Action you intend to use.
 * The `contrast_app_id` must correspond to the Contrast Application ID for the code in the repository where this action runs.  To find the app ID, visit the application page in the Contrast web UI, then use the last UUID in the URL (immediately after `/applications/`) as the app ID value.  For NorthStar-only organizations, `contrast_app_id` (and `contrast_app_ids`) is optional: omit it and SmartFix runs in SAST-only mode, addressing static findings repo-wide without an app ID; set it and SmartFix will also address IAST issues for that specific application.
 * Set the `coding_agent` value to `GITHUB_COPILOT` to force the SmartFix GitHub Action to use the GitHub Copilot coding agent.
+* Copilot names its branches after the issue title (`copilot/<title-slug>-...`) rather than `copilot/fix-<issue number>`. If your own workflow filters the PR closed events by branch name, match the `copilot/` prefix instead of `copilot/fix-`. SmartFix recognizes its Copilot PRs by the `copilot/` prefix together with the `smartfix-id:` label it adds.
 
 ### Supported Languages
 
@@ -139,8 +140,8 @@ SmartFix focuses on remediating:
 3. **Vulnerability Request:** The SmartFix agent in the action calls the Contrast backend API to request a vulnerability to fix.
 4. **Prioritization:** The backend API prioritizes eligible vulnerabilities based on severity.
 5. **GitHub Issue:** The SmartFix Action workflow uses the vulnerability information to open a GitHub Issue, which it then assigns to GitHub Copilot for remediation.
-6. **PR Creation:** The GitHub Copilot coding agent will open a draft PR for review to resolve the vulnerability.
-7. **Status Update:** The agent notifies the backend API about the PR creation as well as when the PR is either closed or merged.
+6. **PR Creation:** The GitHub Copilot coding agent will open a draft PR for review to resolve the vulnerability. SmartFix finds it through the link GitHub records between the issue and the PR.
+7. **Status Update:** Once Copilot has finished its work on the PR (SmartFix waits up to about 30 minutes for this), the agent labels the PR and notifies the backend API about the PR creation, as well as when the PR is either closed or merged.
 8. **Looping:** Once SmartFix has finished attempting to fix a vulnerability without an exception, it will request another vulnerability to resolve from the Contrast backend.  It will continue looping in this manner until it reaches one of its ending condition states, detailed below.
 9. **Throttling:** The `max_open_prs` input (default: 5\) limits the number of concurrent open PRs SmartFix will create to avoid overwhelming developers.
 10. **Ending Conditions:** SmartFix has several conditions that will make it stop a workflow run:

@@ -311,122 +311,6 @@ class TestGitHubOperations(unittest.TestCase):
         log_calls = [str(call) for call in mock_log.call_args_list]
         self.assertTrue(any('json' in str(call).lower() for call in log_calls))
 
-    @patch('src.github.github_operations.run_command')
-    def test_find_pr_by_branch_success(self, mock_run_command):
-        """Test finding PR by branch name returns PRInfo."""
-        mock_pr_data = [{
-            "number": 123,
-            "url": "https://github.com/test-owner/test-repo/pull/123",
-            "title": "Fix authentication bug",
-            "headRefName": "copilot/fix-auth-bug",
-            "baseRefName": "main",
-            "state": "OPEN"
-        }]
-        mock_run_command.return_value = json.dumps(mock_pr_data)
-
-        result = self.github_ops.find_pr_by_branch("copilot/fix-auth-bug")
-
-        self.assertIsNotNone(result)
-        self.assertEqual(result["number"], 123)
-        self.assertEqual(result["url"], "https://github.com/test-owner/test-repo/pull/123")
-        self.assertEqual(result["title"], "Fix authentication bug")
-        self.assertEqual(result["headRefName"], "copilot/fix-auth-bug")
-        self.assertEqual(result["baseRefName"], "main")
-        self.assertEqual(result["state"], "OPEN")
-
-    @patch('src.github.github_operations.run_command')
-    def test_find_pr_by_branch_not_found_empty_array(self, mock_run_command):
-        """Test finding PR by branch when no PR exists returns None."""
-        mock_run_command.return_value = "[]"
-
-        result = self.github_ops.find_pr_by_branch("nonexistent-branch")
-
-        self.assertIsNone(result)
-
-    @patch('src.github.github_operations.run_command')
-    def test_find_pr_by_branch_not_found_empty_output(self, mock_run_command):
-        """Test finding PR by branch with empty output returns None."""
-        mock_run_command.return_value = ""
-
-        result = self.github_ops.find_pr_by_branch("another-branch")
-
-        self.assertIsNone(result)
-
-    @patch('src.github.github_operations.log')
-    @patch('src.github.github_operations.run_command')
-    def test_find_pr_by_branch_json_decode_error(self, mock_run_command, mock_log):
-        """Test finding PR by branch with invalid JSON returns None."""
-        mock_run_command.return_value = "invalid json {{{"
-
-        result = self.github_ops.find_pr_by_branch("test-branch")
-
-        self.assertIsNone(result)
-        # Verify error is logged
-        log_calls = [str(call) for call in mock_log.call_args_list]
-        self.assertTrue(any('json' in str(call).lower() for call in log_calls))
-
-    @patch('src.github.github_operations.run_command')
-    def test_find_pr_by_branch_missing_required_fields_no_number(self, mock_run_command):
-        """Test finding PR by branch with missing 'number' field returns None."""
-        mock_pr_data = [{
-            "url": "https://github.com/test-owner/test-repo/pull/123",
-            "title": "Test PR",
-            "headRefName": "test-branch",
-            "baseRefName": "main",
-            "state": "OPEN"
-        }]
-        mock_run_command.return_value = json.dumps(mock_pr_data)
-
-        result = self.github_ops.find_pr_by_branch("test-branch")
-
-        self.assertIsNone(result)
-
-    @patch('src.github.github_operations.run_command')
-    def test_find_pr_by_branch_missing_required_fields_no_url(self, mock_run_command):
-        """Test finding PR by branch with missing 'url' field returns None."""
-        mock_pr_data = [{
-            "number": 123,
-            "title": "Test PR",
-            "headRefName": "test-branch",
-            "baseRefName": "main",
-            "state": "OPEN"
-        }]
-        mock_run_command.return_value = json.dumps(mock_pr_data)
-
-        result = self.github_ops.find_pr_by_branch("test-branch")
-
-        self.assertIsNone(result)
-
-    @patch('src.github.github_operations.log')
-    @patch('src.github.github_operations.run_command')
-    def test_find_pr_by_branch_general_exception(self, mock_run_command, mock_log):
-        """Test finding PR by branch with general exception returns None."""
-        mock_run_command.side_effect = Exception("Network error occurred")
-
-        result = self.github_ops.find_pr_by_branch("test-branch")
-
-        self.assertIsNone(result)
-        # Verify error is logged and sanitized
-        log_calls = [str(call) for call in mock_log.call_args_list]
-        self.assertTrue(any('error' in str(call).lower() for call in log_calls))
-
-    @patch('src.github.github_operations.log')
-    @patch('src.github.github_operations.run_command')
-    def test_find_pr_by_branch_error_message_sanitized(self, mock_run_command, mock_log):
-        """Test that error messages are sanitized in find_pr_by_branch."""
-        mock_run_command.side_effect = Exception("Auth failed with token ghp_1234567890abcdefghijklmnopqrstuvwxyz1234")
-
-        result = self.github_ops.find_pr_by_branch("test-branch")
-
-        self.assertIsNone(result)
-        # Verify token is NOT in the logged error message
-        log_calls = [str(call) for call in mock_log.call_args_list]
-        error_logs = [call for call in log_calls if 'error' in str(call).lower()]
-        self.assertTrue(len(error_logs) > 0)
-        # Token should be masked in all error logs
-        for log_call in error_logs:
-            self.assertNotIn('ghp_1234567890abcdefghijklmnopqrstuvwxyz1234', str(log_call))
-
     @patch('subprocess.run')
     @patch('src.github.github_operations.run_command')
     def test_add_labels_to_pr_success(self, mock_run_command, mock_subprocess_run):
@@ -503,233 +387,159 @@ class TestGitHubOperations(unittest.TestCase):
                 result = self.github_ops.extract_issue_number_from_branch(branch_name)
                 self.assertEqual(result, expected)
 
-    @patch('src.github.github_operations.debug_log')
     @patch('src.github.github_operations.run_command')
-    def test_get_copilot_workflow_metadata_success(self, mock_run_command, mock_debug_log):
-        """Test getting Copilot workflow run ID and branch successfully."""
-        # Mock issue update time (captures @copilot assignment)
-        mock_issue_data = json.dumps({"updatedAt": "2026-01-09T14:00:00Z"})
-
-        # Mock workflow data (workflow created after issue)
-        mock_workflow_data = json.dumps([
-            {
-                "databaseId": 12345,
-                "status": "completed",
-                "event": "issues",
-                "createdAt": "2026-01-09T15:00:00Z",
-                "conclusion": "success",
-                "headBranch": "copilot/fix-semantic-auth-bug"
-            }
-        ])
-
-        # Return issue data on first call, workflow data on second call
-        mock_run_command.side_effect = [mock_issue_data, mock_workflow_data]
-
-        run_id, head_branch = self.github_ops.get_copilot_workflow_metadata(issue_number=123)
-
-        self.assertEqual(run_id, 12345)
-        self.assertEqual(head_branch, "copilot/fix-semantic-auth-bug")
-
-    @patch('src.github.github_operations.debug_log')
-    @patch('src.github.github_operations.run_command')
-    def test_get_copilot_workflow_metadata_not_found(self, mock_run_command, mock_debug_log):
-        """Test when no Copilot workflow run is found."""
-        # Mock issue update time
-        mock_issue_data = json.dumps({"updatedAt": "2026-01-09T14:00:00Z"})
-
-        # Mock empty workflow list
-        mock_workflow_data = json.dumps([])
-
-        # Return issue data on first call, empty workflow list on second call
-        mock_run_command.side_effect = [mock_issue_data, mock_workflow_data]
-
-        run_id, head_branch = self.github_ops.get_copilot_workflow_metadata(issue_number=999)
-
-        self.assertIsNone(run_id)
-        self.assertIsNone(head_branch)
-
-    @patch('src.github.github_operations.debug_log')
-    @patch('src.github.github_operations.run_command')
-    def test_get_copilot_workflow_metadata_no_head_branch(self, mock_run_command, mock_debug_log):
-        """Test when workflow run exists but has no headBranch."""
-        # Mock issue update time
-        mock_issue_data = json.dumps({"updatedAt": "2026-01-09T14:00:00Z"})
-
-        # Mock workflow data (workflow created after issue, but no headBranch)
-        mock_workflow_data = json.dumps([
-            {
-                "databaseId": 12345,
-                "status": "completed",
-                "event": "issues",
-                "createdAt": "2026-01-09T15:00:00Z",
-                "conclusion": "success"
-                # headBranch is missing
-            }
-        ])
-
-        # Return issue data on first call, workflow data on second call
-        mock_run_command.side_effect = [mock_issue_data, mock_workflow_data]
-
-        run_id, head_branch = self.github_ops.get_copilot_workflow_metadata(issue_number=123)
-
-        self.assertEqual(run_id, 12345)
-        self.assertIsNone(head_branch)
-
-    @patch('src.github.github_operations.debug_log')
-    @patch('src.github.github_operations.run_command')
-    def test_get_copilot_workflow_metadata_json_error(self, mock_run_command, mock_debug_log):
-        """Test handling of JSON decode error."""
-        mock_run_command.return_value = "invalid json{"
-
-        run_id, head_branch = self.github_ops.get_copilot_workflow_metadata(issue_number=123)
-
-        self.assertIsNone(run_id)
-        self.assertIsNone(head_branch)
-
-    @patch('src.github.github_operations.debug_log')
-    @patch('src.github.github_operations.run_command')
-    def test_get_copilot_workflow_metadata_command_error(self, mock_run_command, mock_debug_log):
-        """Test handling of command execution error."""
-        mock_run_command.side_effect = Exception("Command failed")
-
-        run_id, head_branch = self.github_ops.get_copilot_workflow_metadata(issue_number=123)
-
-        self.assertIsNone(run_id)
-        self.assertIsNone(head_branch)
-
-    @patch('src.github.github_operations.debug_log')
-    @patch('src.github.github_operations.run_command')
-    def test_get_copilot_workflow_metadata_multiple_workflows(self, mock_run_command, mock_debug_log):
-        """Test that most recent workflow created after issue is selected when multiple exist."""
-        # Mock issue update time (between the two workflows)
-        mock_issue_data = json.dumps({"updatedAt": "2026-01-09T15:00:00Z"})
-
-        # Mock multiple workflows - one before and one after issue creation
-        mock_workflow_data = json.dumps([
-            {
-                "databaseId": 99999,
-                "status": "completed",
-                "createdAt": "2026-01-09T15:30:00Z",  # Most recent, after issue
-                "headBranch": "copilot/fix-latest-issue"
-            },
-            {
-                "databaseId": 12345,
-                "status": "completed",
-                "createdAt": "2026-01-09T14:00:00Z",  # Older, before issue (should be filtered out)
-                "headBranch": "copilot/fix-older-issue"
-            }
-        ])
-
-        # Return issue data on first call, workflow data on second call
-        mock_run_command.side_effect = [mock_issue_data, mock_workflow_data]
-
-        run_id, head_branch = self.github_ops.get_copilot_workflow_metadata(issue_number=123)
-
-        # Should select the most recent workflow created after the issue (99999)
-        self.assertEqual(run_id, 99999)
-        self.assertEqual(head_branch, "copilot/fix-latest-issue")
-
-    @patch('src.github.github_operations.debug_log')
-    @patch('src.github.github_operations.run_command')
-    def test_get_copilot_workflow_metadata_filters_old_workflows(self, mock_run_command, mock_debug_log):
-        """Test that workflows created before the issue are filtered out.
-
-        This test documents the bug fix for AIML-245 where workflows from unrelated
-        issues were incorrectly matched when processing multiple issues concurrently.
-        """
-        # Mock issue update time (captures @copilot assignment)
-        mock_issue_data = json.dumps({"updatedAt": "2026-01-12T22:01:25Z"})
-
-        # Mock workflow that was created BEFORE the issue (should be filtered out)
-        mock_workflow_data = json.dumps([
-            {
-                "databaseId": 20936246677,
-                "status": "completed",
-                "createdAt": "2026-01-12T21:51:46Z",  # Before issue creation
-                "headBranch": "copilot/fix-different-issue",
-                "conclusion": "success"
-            }
-        ])
-
-        # Return issue data on first call, workflow data on second call
-        mock_run_command.side_effect = [mock_issue_data, mock_workflow_data]
-
-        run_id, head_branch = self.github_ops.get_copilot_workflow_metadata(issue_number=367)
-
-        # Should return None because the only workflow was created before the issue
-        self.assertIsNone(run_id)
-        self.assertIsNone(head_branch)
-
-    @patch('src.github.github_operations.run_command')
-    def test_get_copilot_workflow_metadata_caches_timestamp(self, mock_run_command):
-        """Test that issue timestamps are cached to reduce API calls."""
-        # Mock issue view and workflow runs
-        mock_run_command.side_effect = [
-            # First call: issue view
-            json.dumps({"updatedAt": "2024-01-10T12:00:00Z"}),
-            # First call: workflow runs
-            json.dumps([{
-                "databaseId": 123,
-                "status": "completed",
-                "event": "issues",
-                "createdAt": "2024-01-10T12:05:00Z",
-                "conclusion": "success",
-                "headBranch": "copilot/fix-bug"
-            }])
+    def test_is_copilot_work_finished_follows_the_latest_work_event(self, mock_run_command):
+        cases = [
+            ("copilot_work_started\ncopilot_work_finished\n", True),
+            ("copilot_work_started\n", False),
+            ("copilot_work_started\ncopilot_work_finished\ncopilot_work_started\n", False),  # re-run in progress
+            ("copilot_work_started\ncopilot_work_finished\ncopilot_work_started\ncopilot_work_finished\n", True),
+            ("", False),
+            (None, False),
         ]
+        for output, expected in cases:
+            with self.subTest(output=output):
+                mock_run_command.return_value = output
+                self.assertEqual(self.github_ops.is_copilot_work_finished(18), expected)
 
-        # First call should fetch from API
-        run_id1, branch1 = self.github_ops.get_copilot_workflow_metadata(456)
-        self.assertEqual(run_id1, 123)
-        self.assertEqual(branch1, "copilot/fix-bug")
+        command = mock_run_command.call_args[0][0]
+        self.assertIn("--paginate", command)
+        self.assertIn("repos/test-owner/test-repo/issues/18/timeline", command)
 
-        # Verify issue was fetched (2 calls: issue view + workflow runs)
-        self.assertEqual(mock_run_command.call_count, 2)
+    @patch('src.github.github_operations.run_command', side_effect=Exception("gh failed"))
+    def test_is_copilot_work_finished_is_false_on_error(self, mock_run_command):
+        self.assertFalse(self.github_ops.is_copilot_work_finished(18))
 
-        # Reset mock to ensure no new calls
-        mock_run_command.reset_mock()
-        mock_run_command.side_effect = [
-            # Second call: only workflow runs (no issue view call expected)
-            json.dumps([{
-                "databaseId": 124,
-                "status": "completed",
-                "event": "issues",
-                "createdAt": "2024-01-10T12:10:00Z",
-                "conclusion": "success",
-                "headBranch": "copilot/fix-another-bug"
-            }])
-        ]
+    def test_resolve_external_issue_number_prefers_branch_then_pr_body(self):
+        from src.github.github_operations import resolve_external_issue_number
+        ops = Mock(spec=GitHubOperations)
+        ops.filter_smartfix_labels.return_value = ["smartfix-id:abc"]
+        ops.extract_issue_number_from_pr_body.return_value = 17
 
-        # Second call should use cached timestamp
-        run_id2, branch2 = self.github_ops.get_copilot_workflow_metadata(456)
-        self.assertEqual(run_id2, 124)
-        self.assertEqual(branch2, "copilot/fix-another-bug")
+        ops.extract_issue_number_from_branch.return_value = 42
+        pr = {"head": {"ref": "copilot/fix-42"}, "body": "Fixes #17", "labels": [{"name": "smartfix-id:abc"}]}
+        self.assertEqual(resolve_external_issue_number(ops, pr), 42)
+        ops.extract_issue_number_from_pr_body.assert_not_called()
 
-        # Verify only 1 call (workflow runs, no issue view)
-        self.assertEqual(mock_run_command.call_count, 1)
+        ops.extract_issue_number_from_branch.return_value = None
+        self.assertEqual(resolve_external_issue_number(ops, pr), 17)
+        ops.extract_issue_number_from_pr_body.assert_called_once_with("Fixes #17", ["smartfix-id:abc"])
+
+    def _linked_pr(self, number, branch="copilot/gu0g-a8yr-fix-sql-injection-fed660cd", login="copilot-swe-agent",
+                   typename="Bot", cross_repo=False, state="OPEN", repo="test-owner/test-repo"):
+        return {
+            "number": number, "url": f"https://github.com/test/repo/pull/{number}", "title": "[WIP] Fix SQL injection",
+            "state": state, "headRefName": branch, "baseRefName": "main", "isCrossRepository": cross_repo,
+            "repository": {"nameWithOwner": repo},
+            "author": {"login": login, "__typename": typename},
+        }
+
+    def _linked_prs_response(self, *prs):
+        return json.dumps({"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": list(prs)}}}}})
 
     @patch('src.github.github_operations.run_command')
-    def test_issue_timestamp_cache_survives_workflow_errors(self, mock_run_command):
-        """Test that cached timestamp is used even when workflow fetch fails."""
-        # First call: success
-        mock_run_command.side_effect = [
-            json.dumps({"updatedAt": "2024-01-10T12:00:00Z"}),
-            json.dumps([{"databaseId": 123, "createdAt": "2024-01-10T12:05:00Z", "headBranch": "test"}])
+    def test_find_copilot_pr_for_issue_uses_linked_prs_of_the_issue(self, mock_run_command):
+        """Copilot PR is found through GitHub's issue link, whatever its branch or title is."""
+        mock_run_command.return_value = self._linked_prs_response(self._linked_pr(18))
+
+        result = self.github_ops.find_copilot_pr_for_issue(17)
+
+        self.assertEqual(result["number"], 18)
+        self.assertEqual(result["headRefName"], "copilot/gu0g-a8yr-fix-sql-injection-fed660cd")
+        self.assertNotIn("author", result)
+        command = mock_run_command.call_args[0][0]
+        self.assertEqual(command[:3], ["gh", "api", "graphql"])
+        self.assertIn("number=17", command)
+        self.assertIn("owner=test-owner", command)
+        self.assertIn("name=test-repo", command)
+        self.assertNotIn("--workflow", command)
+
+    @patch('src.github.github_operations.run_command')
+    def test_find_copilot_pr_for_issue_rejects_fork_prs(self, mock_run_command):
+        """A fork PR with a copilot/ branch and a closing reference is not Copilot's PR."""
+        mock_run_command.return_value = self._linked_prs_response(self._linked_pr(5, cross_repo=True, login="mallory", typename="User"))
+
+        self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
+
+    @patch('src.github.github_operations.run_command')
+    def test_find_copilot_pr_for_issue_rejects_prs_of_other_repositories(self, mock_run_command):
+        """A qualified closing reference can link a PR from another repository, whose number means nothing here."""
+        mock_run_command.return_value = self._linked_prs_response(self._linked_pr(5, repo="other-owner/other-repo"))
+        self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
+
+        mock_run_command.return_value = self._linked_prs_response(self._linked_pr(6, repo="TEST-Owner/Test-Repo"))
+        self.assertEqual(self.github_ops.find_copilot_pr_for_issue(17)["number"], 6)
+
+    @patch('src.github.github_operations.run_command')
+    def test_find_copilot_pr_for_issue_accepts_any_author(self, mock_run_command):
+        """GitHub attributes Copilot's PR to the user who assigned the issue (older ones to the bot)."""
+        for login, typename in (("copilot-swe-agent", "Bot"), ("issue-assigner", "User")):
+            with self.subTest(login=login):
+                mock_run_command.return_value = self._linked_prs_response(self._linked_pr(18, login=login, typename=typename))
+                self.assertEqual(self.github_ops.find_copilot_pr_for_issue(17)["number"], 18)
+
+    @patch('src.github.github_operations.run_command')
+    def test_find_copilot_pr_for_issue_skips_ineligible_prs_before_the_real_one(self, mock_run_command):
+        mock_run_command.return_value = self._linked_prs_response(
+            self._linked_pr(5, cross_repo=True),
+            self._linked_pr(6, branch="feature/mine"),
+            self._linked_pr(7, state="MERGED"),
+            self._linked_pr(18),
+        )
+
+        self.assertEqual(self.github_ops.find_copilot_pr_for_issue(17)["number"], 18)
+
+    @patch('src.github.github_operations.run_command')
+    def test_find_copilot_pr_for_issue_handles_empty_and_errors(self, mock_run_command):
+        mock_run_command.return_value = self._linked_prs_response()
+        self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
+
+        mock_run_command.return_value = json.dumps({"data": {"repository": {"issue": None}}, "errors": [{"type": "NOT_FOUND"}]})
+        self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
+
+        mock_run_command.return_value = "not json"
+        self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
+
+        mock_run_command.return_value = None
+        self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
+
+        mock_run_command.side_effect = Exception("gh failed")
+        self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
+
+    def test_extract_issue_number_from_pr_body(self):
+        cases = [
+            ("Fixes #17", 17),
+            ("blah\n\nfixes: #42 and more", 42),
+            ("Closes test-owner/test-repo#8", 8),
+            ("Closes TEST-Owner/Test-Repo#8", 8),
+            ("Resolved #3", 3),
+            ("Fixes #5\nCloses #5", 5),
+            ("See #17 for details", None),
+            ("", None),
+            (None, None),
         ]
-        run_id1, _ = self.github_ops.get_copilot_workflow_metadata(789)
-        self.assertEqual(run_id1, 123)
+        for body, expected in cases:
+            with self.subTest(body=body):
+                self.assertEqual(self.github_ops.extract_issue_number_from_pr_body(body), expected)
 
-        # Second call: workflow fetch fails, but should still use cached timestamp
-        mock_run_command.reset_mock()
-        mock_run_command.side_effect = Exception("API rate limit")
+    def test_extract_issue_number_from_pr_body_ignores_other_repositories(self):
+        """A reference qualified with another repository must not resolve to the local issue of the same number."""
+        self.assertIsNone(self.github_ops.extract_issue_number_from_pr_body("Fixes other/repo#17"))
+        self.assertEqual(self.github_ops.extract_issue_number_from_pr_body("Fixes other/repo#17\nFixes #9"), 9)
 
-        run_id2, branch2 = self.github_ops.get_copilot_workflow_metadata(789)
+    @patch.object(GitHubOperations, 'find_issue_with_label')
+    def test_extract_issue_number_from_pr_body_uses_label_to_pick_between_issues(self, mock_find_issue):
+        """With several closing references the issue carrying the SmartFix label is chosen, not the first one."""
+        mock_find_issue.side_effect = lambda label: 17 if label == "smartfix-id:abc" else None
 
-        # Should return None due to workflow error, but cache was used
-        self.assertIsNone(run_id2)
-        self.assertIsNone(branch2)
-        # Verify only 1 call was made (workflow fetch failed, no issue view)
-        self.assertEqual(mock_run_command.call_count, 1)
+        result = self.github_ops.extract_issue_number_from_pr_body("Fixes #8\nFixes #17", ["contrast-vuln-id:x", "smartfix-id:abc"])
+
+        self.assertEqual(result, 17)
+
+    @patch.object(GitHubOperations, 'find_issue_with_label', return_value=None)
+    def test_extract_issue_number_from_pr_body_is_none_when_ambiguous(self, mock_find_issue):
+        self.assertIsNone(self.github_ops.extract_issue_number_from_pr_body("Fixes #8\nFixes #17", ["smartfix-id:abc"]))
+        self.assertIsNone(self.github_ops.extract_issue_number_from_pr_body("Fixes #8\nFixes #17"))
 
     @patch('src.github.github_operations.log')
     @patch('src.github.github_operations.error_exit')
@@ -947,17 +757,9 @@ class TestGitHubOperations(unittest.TestCase):
         self.assertEqual(result, 789)
 
     @patch('src.github.github_operations.run_command')
-    def test_find_open_pr_for_issue_copilot_branch(self, mock_run_command):
-        """Test finding open PR for issue with Copilot branch pattern."""
-        mock_pr_data = [{
-            "number": 456,
-            "url": "https://github.com/test/repo/pull/456",
-            "title": "[WIP] Fix issue",
-            "headRefName": "copilot/fix-123",
-            "baseRefName": "main",
-            "state": "OPEN"
-        }]
-        mock_run_command.return_value = json.dumps(mock_pr_data)
+    def test_find_open_pr_for_issue_copilot_pr(self, mock_run_command):
+        """Open Copilot PR is found via the issue link even with the current copilot/<slug> branch naming."""
+        mock_run_command.return_value = self._linked_prs_response(self._linked_pr(456))
 
         result = self.github_ops.find_open_pr_for_issue(123, "Test Issue")
 
@@ -986,8 +788,8 @@ class TestGitHubOperations(unittest.TestCase):
     @patch('src.github.github_operations.run_command')
     def test_find_open_pr_for_issue_not_found(self, mock_run_command):
         """Test finding open PR for issue when none exists."""
-        # All three search patterns return empty
-        mock_run_command.side_effect = ["[]", "[]", "[]"]
+        # Copilot and Claude searches both return empty
+        mock_run_command.side_effect = ["[]", "[]"]
 
         result = self.github_ops.find_open_pr_for_issue(999, "Nonexistent Issue")
 
