@@ -29,7 +29,11 @@ GITHUB_MAX_ISSUE_BODY_SIZE = 32000
 
 # GitHub API Query Limits
 GITHUB_PR_LIST_LIMIT = 100
-GITHUB_WORKFLOW_RUN_LIMIT = 50
+
+# How long to wait for Copilot to finish its work once its PR has been found (60 checks x 30s = 30 minutes).
+# Copilot opens its draft PR early, and its runs have been seen to take 20 minutes or more.
+COPILOT_WORK_POLL_SECONDS = 30
+COPILOT_WORK_MAX_ATTEMPTS = 60
 
 # SmartFix-managed PR/issue label prefixes — used to identify labels SmartFix
 # attaches (and now removes on PR close/merge).
