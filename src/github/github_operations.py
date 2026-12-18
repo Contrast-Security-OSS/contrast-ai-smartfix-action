@@ -49,7 +49,6 @@ query($owner: String!, $name: String!, $number: Int!) {
         nodes {
           number url title state headRefName baseRefName isCrossRepository
           repository { nameWithOwner }
-          author { login __typename }
         }
       }
     }
@@ -72,15 +71,18 @@ def _closing_issue_numbers(body: Optional[str], repository: str) -> List[int]:
 
 
 def _is_copilot_agent_pr(pr: dict, repository: str) -> bool:
-    """True for a PR in `repository` on a copilot/ branch opened by the Copilot coding agent bot, from a branch in the same repository."""
-    author = pr.get("author") or {}
+    """
+    True for a PR in `repository` on a copilot/ branch that lives in the same repository.
+
+    The author is not checked, GitHub attributes Copilot's PR to the user who assigned the issue
+    (the bot for older PRs). Creating a branch in the repository takes write access and fork PRs
+    are rejected, so a contributor cannot pass this with a copilot/ branch of their own.
+    """
     pr_repository = (pr.get("repository") or {}).get("nameWithOwner") or ""
     return (
         pr_repository.lower() == (repository or "").lower()
         and (pr.get("headRefName") or "").startswith("copilot/")
         and not pr.get("isCrossRepository")
-        and author.get("__typename") == "Bot"
-        and "copilot" in (author.get("login") or "").lower()
     )
 
 
@@ -962,8 +964,7 @@ class GitHubOperations(ScmOperations):
         Copilot names its branches and titles its PRs after the issue title, not the issue number, and
         both have changed over time. The one stable signal is the link GitHub records between the issue
         and the PR (from the "Fixes #N" reference Copilot puts in the PR body), so ask GitHub for the
-        PRs linked to the issue and keep the one the Copilot coding agent opened from a branch in this
-        repository.
+        PRs linked to the issue and keep the one on a copilot/ branch in this repository.
 
         Args:
             issue_number: The issue number to find a PR for

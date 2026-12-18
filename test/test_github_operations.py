@@ -471,12 +471,12 @@ class TestGitHubOperations(unittest.TestCase):
         self.assertEqual(self.github_ops.find_copilot_pr_for_issue(17)["number"], 6)
 
     @patch('src.github.github_operations.run_command')
-    def test_find_copilot_pr_for_issue_rejects_non_copilot_authors(self, mock_run_command):
-        """A same-repository copilot/ branch opened by a human, or by another bot, is not Copilot's PR."""
-        for login, typename in (("some-contributor", "User"), ("copilot-fan", "User"), ("dependabot", "Bot")):
+    def test_find_copilot_pr_for_issue_accepts_any_author(self, mock_run_command):
+        """GitHub attributes Copilot's PR to the user who assigned the issue (older ones to the bot)."""
+        for login, typename in (("copilot-swe-agent", "Bot"), ("issue-assigner", "User")):
             with self.subTest(login=login):
-                mock_run_command.return_value = self._linked_prs_response(self._linked_pr(5, login=login, typename=typename))
-                self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
+                mock_run_command.return_value = self._linked_prs_response(self._linked_pr(18, login=login, typename=typename))
+                self.assertEqual(self.github_ops.find_copilot_pr_for_issue(17)["number"], 18)
 
     @patch('src.github.github_operations.run_command')
     def test_find_copilot_pr_for_issue_skips_ineligible_prs_before_the_real_one(self, mock_run_command):
