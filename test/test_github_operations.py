@@ -426,10 +426,11 @@ class TestGitHubOperations(unittest.TestCase):
         ops.extract_issue_number_from_pr_body.assert_called_once_with("Fixes #17", ["smartfix-id:abc"])
 
     def _linked_pr(self, number, branch="copilot/gu0g-a8yr-fix-sql-injection-fed660cd", login="copilot-swe-agent",
-                   typename="Bot", cross_repo=False, state="OPEN"):
+                   typename="Bot", cross_repo=False, state="OPEN", repo="test-owner/test-repo"):
         return {
             "number": number, "url": f"https://github.com/test/repo/pull/{number}", "title": "[WIP] Fix SQL injection",
             "state": state, "headRefName": branch, "baseRefName": "main", "isCrossRepository": cross_repo,
+            "repository": {"nameWithOwner": repo},
             "author": {"login": login, "__typename": typename},
         }
 
@@ -459,6 +460,15 @@ class TestGitHubOperations(unittest.TestCase):
         mock_run_command.return_value = self._linked_prs_response(self._linked_pr(5, cross_repo=True, login="mallory", typename="User"))
 
         self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
+
+    @patch('src.github.github_operations.run_command')
+    def test_find_copilot_pr_for_issue_rejects_prs_of_other_repositories(self, mock_run_command):
+        """A qualified closing reference can link a PR from another repository, whose number means nothing here."""
+        mock_run_command.return_value = self._linked_prs_response(self._linked_pr(5, repo="other-owner/other-repo"))
+        self.assertIsNone(self.github_ops.find_copilot_pr_for_issue(17))
+
+        mock_run_command.return_value = self._linked_prs_response(self._linked_pr(6, repo="TEST-Owner/Test-Repo"))
+        self.assertEqual(self.github_ops.find_copilot_pr_for_issue(17)["number"], 6)
 
     @patch('src.github.github_operations.run_command')
     def test_find_copilot_pr_for_issue_rejects_non_copilot_authors(self, mock_run_command):

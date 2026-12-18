@@ -48,6 +48,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       closedByPullRequestsReferences(first: 20, includeClosedPrs: false) {
         nodes {
           number url title state headRefName baseRefName isCrossRepository
+          repository { nameWithOwner }
           author { login __typename }
         }
       }
@@ -70,11 +71,13 @@ def _closing_issue_numbers(body: Optional[str], repository: str) -> List[int]:
     return numbers
 
 
-def _is_copilot_agent_pr(pr: dict) -> bool:
-    """True for a same-repository PR on a copilot/ branch opened by the Copilot coding agent bot."""
+def _is_copilot_agent_pr(pr: dict, repository: str) -> bool:
+    """True for a PR in `repository` on a copilot/ branch opened by the Copilot coding agent bot, from a branch in the same repository."""
     author = pr.get("author") or {}
+    pr_repository = (pr.get("repository") or {}).get("nameWithOwner") or ""
     return (
-        (pr.get("headRefName") or "").startswith("copilot/")
+        pr_repository.lower() == (repository or "").lower()
+        and (pr.get("headRefName") or "").startswith("copilot/")
         and not pr.get("isCrossRepository")
         and author.get("__typename") == "Bot"
         and "copilot" in (author.get("login") or "").lower()
@@ -988,7 +991,7 @@ class GitHubOperations(ScmOperations):
             linked_prs = (issue.get("closedByPullRequestsReferences") or {}).get("nodes") or []
 
             for pr in linked_prs:
-                if pr.get("state") == "OPEN" and _is_copilot_agent_pr(pr):
+                if pr.get("state") == "OPEN" and _is_copilot_agent_pr(pr, self.config.GITHUB_REPOSITORY):
                     log(f"Found open Copilot PR #{pr.get('number')} for issue #{issue_number}: {pr.get('title')}")
                     return {key: pr.get(key) for key in ("number", "url", "title", "headRefName", "baseRefName", "state")}
 
